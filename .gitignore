@@ -1,0 +1,13 @@
+# Private Daten bleiben nur auf dem Mac
+settings.json
+cookies.txt
+history.json
+optimiert.json
+covers/
+downloads/
+bin/
+.venv/
+zack.log
+__pycache__/
+*.neu
+static.alt/

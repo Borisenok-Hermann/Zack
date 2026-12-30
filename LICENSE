@@ -1,0 +1,21 @@
+Zack – Alles-Downloader
+Copyright © 2026 Dennis Hermann. Alle Rechte vorbehalten.
+
+Diese Software einschließlich Quellcode, Oberfläche, Design, Icons und
+Dokumentation ist urheberrechtlich geschützt und Eigentum von Dennis Hermann.
+
+Ohne vorherige schriftliche Erlaubnis von Dennis Hermann ist es nicht gestattet,
+die Software ganz oder teilweise zu kopieren, zu verändern, zu bearbeiten,
+weiterzugeben, zu veröffentlichen, zu verkaufen, zu vermieten oder anderweitig
+zu verbreiten.
+
+Die Nutzung ist nur mit ausdrücklicher Erlaubnis des Rechteinhabers erlaubt.
+
+Enthaltene Bestandteile Dritter unterliegen ihren eigenen Lizenzen und sind von
+diesem Vorbehalt nicht erfasst, insbesondere:
+  - yt-dlp (Unlicense)
+  - FFmpeg über imageio-ffmpeg (LGPL/GPL)
+  - Flask (BSD-3-Clause), shazamio (MIT), mutagen (GPL-2.0)
+  - Schrift „Doto“ (SIL Open Font License 1.1)
+
+Kontakt für Anfragen: Dennis Hermann, Hermann's Repair, Hemmstraße 120, 28215 Bremen

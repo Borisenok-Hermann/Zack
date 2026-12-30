@@ -1,0 +1,857 @@
+# © 2026 Dennis Hermann · Alle Rechte vorbehalten.
+# Kopieren, Ändern, Weitergeben oder Verkaufen nur mit schriftlicher Erlaubnis. Siehe LICENSE.
+"""
+Zack – Musik-Bibliothek
+Erkennt Songs (Shazam), schreibt Tags + Cover und legt die Datei sortiert
+als  <Ziel>/<Interpret>/<Interpret> - <Titel>.mp3  auf der Festplatte ab.
+"""
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+SETTINGS_FILE = BASE / "settings.json"
+COOKIE_FILE = BASE / "cookies.txt"
+HISTORY_FILE = BASE / "history.json"
+DEFAULTS = {"auto_save": False, "recognize": True, "volume": "", "subfolder": "Musik", "cookie_browser": "", "mode": "auto", "accent": "original", "design": "glass", "normalize": True, "trim_outro": True, "auto_update": True}
+AUDIO_EXT = {".mp3", ".m4a"}
+ACCENTS = {"original", "signal", "phosphor", "mint", "aurora", "terra", "honey", "sky", "teal",
+           "blue", "indigo", "violet", "rose", "orange", "green", "black"}
+FFMPEG = "ffmpeg"  # wird von app.py gesetzt
+
+
+# ---------------------------------------------------------- Einstellungen ---
+
+def load_settings():
+    try:
+        raw = json.loads(SETTINGS_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        raw = {}
+    if raw and "design" not in raw:          # Update von 2.x: Glas-Design mit Original-Farben zurückholen
+        raw.update(design="glass", accent="original")
+    s = {**DEFAULTS, **raw}
+    if s.pop("safari_cookies", False) and not s.get("cookie_browser"):
+        s["cookie_browser"] = "safari"  # alte Einstellung übernehmen
+    if s.get("cookie_browser") not in ("", "file", "firefox", "safari"):
+        s["cookie_browser"] = ""
+    if s.get("mode") not in ("auto", "light", "dark"):
+        s["mode"] = "auto"
+    if s.get("accent") not in ACCENTS:
+        s["accent"] = "original"
+    if s.get("design") not in ("glass", "terminal"):
+        s["design"] = "glass"
+    return s
+
+
+def save_settings(data):
+    s = load_settings()
+    for k in DEFAULTS:
+        if k in data:
+            s[k] = data[k]
+    s["subfolder"] = clean(str(s.get("subfolder", "")).strip("/ ")) if s.get("subfolder") else ""
+    SETTINGS_FILE.write_text(json.dumps(s, indent=2, ensure_ascii=False))
+    return s
+
+
+def cookie_info():
+    if not COOKIE_FILE.exists():
+        return {"has": False}
+    import time as _t
+    txt = COOKIE_FILE.read_text(errors="ignore")
+    domains = sorted({l.split("\t")[0].lstrip(".").replace("#HttpOnly_", "").lstrip(".")
+                      for l in txt.splitlines() if l.count("\t") >= 6})
+    return {"has": True, "date": _t.strftime("%d.%m.%Y %H:%M", _t.localtime(COOKIE_FILE.stat().st_mtime)),
+            "domains": domains[:8]}
+
+
+def save_cookie_file(data: bytes):
+    txt = data.decode("utf-8", errors="ignore")
+    lines = [l for l in txt.splitlines() if l.count("\t") >= 6]
+    if not lines:
+        raise ValueError("Das ist keine cookies.txt-Datei (Netscape-Format).")
+    if not txt.lstrip().startswith("# "):
+        txt = "# Netscape HTTP Cookie File\n" + txt
+    COOKIE_FILE.write_text(txt)
+    COOKIE_FILE.chmod(0o600)
+
+
+def target_dir(s=None):
+    s = s or load_settings()
+    if not s.get("volume"):
+        return None
+    p = Path(s["volume"])
+    return p / s["subfolder"] if s.get("subfolder") else p
+
+
+def list_volumes():
+    vols = []
+    root = Path("/Volumes")
+    if root.exists():
+        for v in sorted(root.iterdir()):
+            try:
+                if not v.is_dir() or os.path.realpath(v) == "/":
+                    continue  # interne Festplatte überspringen
+                usage = shutil.disk_usage(v)
+                vols.append({"name": v.name, "path": str(v),
+                             "free": usage.free, "total": usage.total})
+            except OSError:
+                continue
+    return vols
+
+
+# ---------------------------------------------------------- Erkennung ---
+
+def clean(name: str) -> str:
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name or "")
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    return name[:120] or "Unbekannt"
+
+
+def duration(path: Path) -> float:
+    r = subprocess.run([FFMPEG, "-hide_banner", "-i", str(path)], capture_output=True, text=True, errors="ignore")
+    m = re.search(r"Duration: (\d+):(\d+):(\d+\.?\d*)", r.stderr)
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
+
+
+def _parse(res: dict) -> dict:
+    t = (res or {}).get("track") or {}
+    if not t.get("title"):
+        return {}
+    meta = {"title": t.get("title"), "artist": t.get("subtitle"),
+            "cover": (t.get("images") or {}).get("coverart"), "genre": (t.get("genres") or {}).get("primary")}
+    for sec in t.get("sections") or []:
+        for m in sec.get("metadata") or []:
+            key = (m.get("title") or "").lower()
+            if key == "album":
+                meta["album"] = m.get("text")
+            elif key in ("released", "veröffentlicht"):
+                meta["year"] = m.get("text")
+    return {k: v for k, v in meta.items() if v}
+
+
+def recognize(path: Path, job: dict | None = None) -> dict:
+    """Song per Shazam erkennen – probiert mehrere Stellen (Anfang, Mitte, Ende),
+    weil bei TikToks oft erst gesprochen wird. Gibt {} zurück, wenn nichts gefunden."""
+    try:
+        from shazamio import Shazam
+    except ImportError:
+        return {}
+    dur = duration(path)
+    starts = [0.0] if dur <= 20 else sorted({0.0, *(round(dur * f, 1) for f in (0.25, 0.5, 0.75))})
+    with tempfile.TemporaryDirectory() as tmp:
+        clips = []
+        for i, st in enumerate(starts):
+            clip = Path(tmp) / f"clip{i}.wav"
+            r = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-ss", str(st), "-t", "15",
+                                "-i", str(path), "-vn", "-ac", "1", "-ar", "16000", str(clip)])
+            if r.returncode == 0 and clip.exists():
+                clips.append(clip)
+
+        async def run():
+            shz = Shazam()
+            try:
+                for n, clip in enumerate(clips, 1):
+                    if job is not None:
+                        job["phase"] = f"Erkenne Song ({n}/{len(clips)})"
+                    try:
+                        meta = _parse(await asyncio.wait_for(shz.recognize(str(clip)), timeout=25))
+                    except Exception:  # noqa: BLE001
+                        meta = {}
+                    if meta:
+                        return meta
+                return {}
+            finally:
+                try:
+                    await shz.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        try:
+            return asyncio.run(run()) if clips else {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+
+def from_source(info: dict, fallback_title: str) -> dict:
+    """Metadaten aus der Quelle (TikTok/YouTube) als Notlösung."""
+    info = info or {}
+    return {k: v for k, v in {
+        "title": info.get("track") or info.get("title") or fallback_title,
+        "artist": info.get("artist") or info.get("creator") or info.get("uploader") or info.get("channel"),
+        "album": info.get("album"),
+        "year": str(info.get("release_year") or "") or None,
+        "cover": info.get("thumbnail"),
+    }.items() if v}
+
+
+# ---------------------------------------------------------- Tags ---
+
+def fetch(url):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.read(), r.headers.get_content_type()
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def _cover_bytes(src):
+    if not src:
+        return None, None
+    if str(src).startswith("/") and Path(src).is_file():
+        data = Path(src).read_bytes()
+        return data, "image/png" if str(src).lower().endswith(".png") else "image/jpeg"
+    return fetch(src)
+
+
+def write_tags(path: Path, meta: dict):
+    cover, mime = _cover_bytes(meta.get("cover"))
+    if path.suffix.lower() == ".mp3":
+        from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TALB, TCON, TDRC, TIT2, TPE1
+        try:
+            tags = ID3(path)
+        except ID3NoHeaderError:
+            tags = ID3()
+        tags.setall("TIT2", [TIT2(encoding=3, text=meta.get("title", ""))])
+        if meta.get("artist"):
+            tags.setall("TPE1", [TPE1(encoding=3, text=meta["artist"])])
+        if meta.get("album"):
+            tags.setall("TALB", [TALB(encoding=3, text=meta["album"])])
+        if meta.get("year"):
+            tags.setall("TDRC", [TDRC(encoding=3, text=str(meta["year"]))])
+        if meta.get("genre"):
+            tags.setall("TCON", [TCON(encoding=3, text=meta["genre"])])
+        if cover:
+            tags.delall("APIC")
+            tags.add(APIC(encoding=3, mime=mime or "image/jpeg", type=3, desc="Cover", data=cover))
+        tags.save(path, v2_version=3)
+    elif path.suffix.lower() == ".m4a":
+        from mutagen.mp4 import MP4, MP4Cover
+        f = MP4(path)
+        f["\xa9nam"] = meta.get("title", "")
+        if meta.get("artist"):
+            f["\xa9ART"] = meta["artist"]
+        if meta.get("album"):
+            f["\xa9alb"] = meta["album"]
+        if meta.get("year"):
+            f["\xa9day"] = str(meta["year"])
+        if meta.get("genre"):
+            f["\xa9gen"] = meta["genre"]
+        if cover:
+            fmt = MP4Cover.FORMAT_PNG if mime == "image/png" else MP4Cover.FORMAT_JPEG
+            f["covr"] = [MP4Cover(cover, imageformat=fmt)]
+        f.save()
+
+
+# ---------------------------------------------------------- Ablegen ---
+
+def unique(path: Path) -> Path:
+    if not path.exists():
+        return path
+    i = 2
+    while True:
+        p = path.with_name(f"{path.stem} ({i}){path.suffix}")
+        if not p.exists():
+            return p
+        i += 1
+
+
+def _fallback_picture(job: dict, info: dict, video: Path | None):
+    """Cover für nicht erkannte Songs: aus dem Video (sauber, ohne Wasserzeichen) oder dem Vorschaubild."""
+    COVERS_DIR.mkdir(exist_ok=True)
+    dest = COVERS_DIR / f"{job['id']}.jpg"
+    try:
+        if video and Path(video).is_file() and cover_from_video(Path(video), dest):
+            return dest
+        thumb = (info or {}).get("thumbnail")
+        if thumb:
+            data, _ = fetch(thumb)
+            if data:
+                from PIL import Image
+                import io
+                img = Image.open(io.BytesIO(data)).convert("RGB")
+                w, h = img.size
+                if abs(w - h) / max(w, h) > 0.12:
+                    s_ = min(w, h)
+                    img = img.crop(((w - s_) // 2, (h - s_) // 2, (w - s_) // 2 + s_, (h - s_) // 2 + s_))
+                img.save(dest, "JPEG", quality=92)
+                return dest
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def process(path: Path, info: dict, fallback_title: str, job: dict, video: Path | None = None):
+    """Erkennen → taggen → umbenennen → auf Festplatte kopieren."""
+    s = load_settings()
+    if path.suffix.lower() not in AUDIO_EXT:
+        return path
+
+    meta = {}
+    if s.get("recognize"):
+        job["phase"] = "Erkenne Song"
+        meta = recognize(path, job)
+        job["recognized"] = bool(meta)
+    src_meta = from_source(info, fallback_title)
+    if meta:
+        meta = {**src_meta, **meta}
+    else:
+        # Nicht erkannt: Cover aus dem Video/Vorschaubild nehmen und den Text darauf lesen
+        job["phase"] = "Lese Cover und Text"
+        meta = dict(src_meta)
+        pic = _fallback_picture(job, info, video)
+        if pic:
+            meta["cover"] = str(pic)
+            job["cover_local"] = str(pic)
+            sugg = analyze_picture(pic)
+            if sugg.get("title"):
+                meta.update(sugg)
+                job["ocr"] = True
+        job["editable"] = True
+
+    job["phase"] = "Schreibe Tags"
+    try:
+        write_tags(path, meta)
+    except Exception:  # noqa: BLE001
+        pass
+
+    artist = clean(meta.get("artist", "Unbekannt"))
+    title = clean(meta.get("title", fallback_title))
+    nice = path.with_name(f"{artist} - {title}{path.suffix.lower()}")
+    if nice != path:
+        path = Path(shutil.move(path, nice))
+    cover_url = f"/api/cover/{job['id']}" if job.get("cover_local") else meta.get("cover", "")
+    job.update(artist=meta.get("artist", ""), song=meta.get("title", ""),
+               cover=cover_url, filename=path.name, file=str(path))
+
+    if s.get("auto_save"):
+        dest_root = target_dir(s)
+        if not dest_root or not Path(s["volume"]).exists():
+            job["save_error"] = "Festplatte nicht angeschlossen – nur zum Sichern bereit."
+        else:
+            job["phase"] = "Speichere auf Festplatte"
+            try:
+                dest = unique(dest_root / artist / path.name)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dest)
+                job["saved_to"] = str(dest)
+            except PermissionError:
+                job["save_error"] = "Kein Zugriff auf die Festplatte (macOS-Freigabe fehlt)."
+            except OSError as e:
+                job["save_error"] = f"Speichern fehlgeschlagen: {e.strerror or e}"
+    return path
+
+
+# ---------------------------------------------------------- Verlauf ---
+
+import threading as _th
+import time as _time
+
+_hlock = _th.Lock()
+_lib_cache = {"t": 0, "key": None, "val": None}
+
+
+def load_history():
+    try:
+        return json.loads(HISTORY_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def add_history(job: dict):
+    entry = {k: job.get(k) for k in ("id", "url", "format", "title", "uploader", "thumb", "size", "saved_to", "site", "file", "editable", "ocr", "cover_local")}
+    entry["ts"] = int(_time.time())
+    if entry.get("site") == "Eigene Datei":
+        entry["url"] = ""
+    with _hlock:
+        h = [e for e in load_history() if e.get("id") != entry["id"]]
+        h.insert(0, entry)
+        HISTORY_FILE.write_text(json.dumps(h[:200], ensure_ascii=False))
+
+
+def clear_history():
+    with _hlock:
+        HISTORY_FILE.write_text("[]")
+
+
+def library_stats():
+    """Songs auf der Festplatte zählen + freien Platz – 60 s zwischengespeichert."""
+    s = load_settings()
+    tgt = target_dir(s)
+    if not tgt or not Path(s.get("volume", "")).exists():
+        return None
+    key = str(tgt)
+    if _lib_cache["key"] == key and _time.time() - _lib_cache["t"] < 60:
+        return _lib_cache["val"]
+    songs = 0
+    if tgt.exists():
+        for _root, _dirs, files in os.walk(tgt):
+            songs += sum(1 for f in files if os.path.splitext(f)[1].lower() in AUDIO_EXT and not f.startswith("._"))
+    try:
+        free = shutil.disk_usage(s["volume"]).free
+    except OSError:
+        free = 0
+    val = {"songs": songs, "free": free, "name": Path(s["volume"]).name}
+    _lib_cache.update(t=_time.time(), key=key, val=val)
+    return val
+
+
+# ---------------------------------------------------------- Alle Songs angleichen ---
+
+OPTIMIZED_FILE = BASE / "optimiert.json"
+TARGET_LUFS = -14.0
+TOLERANCE = 1.5
+opt_state = {"running": False, "stop": False, "total": 0, "done": 0, "changed": 0, "ok": 0,
+             "failed": 0, "current": "", "finished": None, "error": ""}
+
+
+def _load_optimized():
+    try:
+        return json.loads(OPTIMIZED_FILE.read_text())
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _measure(path: Path):
+    """Integrierte Lautheit (LUFS) und Audio-Bitrate (kbit/s) messen."""
+    r = subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-i", str(path), "-map", "0:a:0",
+                        "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
+                       capture_output=True, text=True, errors="ignore")
+    m = re.findall(r"I:\s+(-?\d+(?:\.\d+)?) LUFS", r.stderr)
+    b = re.search(r"Audio:.*?(\d+) kb/s", r.stderr)
+    return (float(m[-1]) if m else None), (int(b.group(1)) if b else None)
+
+
+def _normalize_file(path: Path, kbps):
+    ext = path.suffix.lower()
+    tmp = path.with_name(f".zack-tmp-{path.stem}{ext}")
+    if ext == ".mp3":
+        br = min(320, max(128, kbps or 320))
+        codec = ["-c:a", "libmp3lame", "-b:a", f"{br}k", "-id3v2_version", "3"]
+    else:
+        br = min(320, max(128, kbps or 256))
+        codec = ["-c:a", "aac", "-b:a", f"{br}k"]
+    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(path),
+           "-map", "0:a:0", "-map", "0:v?", "-c:v", "copy", "-disposition:v", "attached_pic",
+           "-map_metadata", "0", "-af", f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11", "-ar", "44100",
+           *codec, str(tmp)]
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="ignore")
+    if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size < 1000:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError((r.stderr or "ffmpeg-Fehler").strip()[-200:])
+    os.replace(tmp, path)   # erst wenn die neue Datei fertig ist, wird das Original ersetzt
+
+
+def _optimize_worker():
+    st = opt_state
+    s = load_settings()
+    root = target_dir(s)
+    try:
+        if not root or not Path(s.get("volume", "")).exists() or not root.exists():
+            raise RuntimeError("Keine Festplatte ausgewählt oder nicht angeschlossen.")
+        files = sorted(p for p in root.rglob("*")
+                       if p.is_file() and p.suffix.lower() in AUDIO_EXT and not p.name.startswith((".", "._")))
+        done_map = _load_optimized()
+        st.update(total=len(files))
+        for p in files:
+            if st["stop"]:
+                break
+            st["current"] = p.name
+            key = str(p)
+            try:
+                if done_map.get(key) == p.stat().st_mtime:
+                    st["ok"] += 1
+                else:
+                    lufs, kbps = _measure(p)
+                    if lufs is None:
+                        raise RuntimeError("Lautheit nicht messbar")
+                    if abs(lufs - TARGET_LUFS) > TOLERANCE:
+                        _normalize_file(p, kbps)
+                        st["changed"] += 1
+                    else:
+                        st["ok"] += 1
+                    done_map[key] = p.stat().st_mtime
+            except Exception:  # noqa: BLE001
+                st["failed"] += 1
+            st["done"] += 1
+            if st["done"] % 10 == 0:
+                OPTIMIZED_FILE.write_text(json.dumps(done_map))
+        OPTIMIZED_FILE.write_text(json.dumps(done_map))
+    except Exception as e:  # noqa: BLE001
+        st["error"] = str(e)
+    finally:
+        st.update(running=False, current="", finished=int(_time.time()))
+        _lib_cache["t"] = 0
+
+
+def start_optimize():
+    if opt_state["running"]:
+        return False
+    opt_state.update(running=True, stop=False, total=0, done=0, changed=0, ok=0, failed=0,
+                     current="", finished=None, error="")
+    _th.Thread(target=_optimize_worker, daemon=True).start()
+    return True
+
+
+# ---------------------------------------------------------- Cover + Text aus dem Videobild ---
+
+COVERS_DIR = BASE / "covers"
+JUNK = re.compile(r"tik\s*tok|@\w|user\d{3,}|parental|advisory|explicit|content|ai[- ]?generated|capcut|"
+                  r"subscribe|подпиш|лайк|like|follow|official\s+video|lyrics?$|^\W*$", re.I)
+
+
+def tiktok_outro_start(video: Path):
+    """Startzeit des TikTok-Abspanns (dunkelblauer Hintergrund mit Logo, ca. 3–5 s am Ende) – sonst None."""
+    import numpy as np
+    dur = duration(video)
+    if dur < 8:
+        return None
+    win = min(10.0, dur - 3)
+    start = dur - win
+    r = subprocess.run([FFMPEG, "-v", "error", "-ss", f"{start:.2f}", "-i", str(video), "-vf", "fps=10,scale=48:48",
+                        "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True)
+    if r.returncode != 0 or not r.stdout:
+        return None
+    fr = np.frombuffer(r.stdout, np.uint8)
+    fr = fr[: len(fr) // (48 * 48 * 3) * 48 * 48 * 3].reshape(-1, 48, 48, 3).astype(np.int16)
+    if len(fr) < 20:
+        return None
+    dark = (fr.max(axis=3) < 45).mean(axis=(1, 2))
+    col = fr.reshape(len(fr), -1, 3).mean(axis=1)
+    flag = (dark >= 0.7) & (col[:, 2] - col[:, 0] >= 6) & (fr.mean(axis=(1, 2, 3)) < 45)
+    if flag[-3:].sum() < 2:
+        return None
+    i = len(flag) - 1
+    gap = 0
+    while i > 0:
+        if flag[i - 1]:
+            gap = 0
+        else:
+            gap += 1
+            if gap > 1:
+                break
+        i -= 1
+    i += gap
+    if i <= 0:
+        return None                                   # alles dunkel – kein eindeutiger Abspann
+    cut = start + i / 10
+    return cut if 1.5 <= dur - cut <= 6.5 else None
+
+
+def _frames(video: Path, n=12):
+    """Bilder aus dem Video: einige aus den ersten Sekunden (dort sitzt das TikTok-Logo noch woanders)
+    und der Rest gleichmäßig über das ganze Video verteilt."""
+    from PIL import Image
+    dur = duration(video) or 1.0
+    try:
+        dur = tiktok_outro_start(video) or dur          # Abspann nicht als Cover verwenden
+    except Exception:  # noqa: BLE001
+        pass
+    early = [t for t in (0.3, 1.5, 3.0, 4.5, 6.0) if t < dur * 0.5]
+    times = early + [dur * (i + 0.5) / n for i in range(n)]
+    out = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, t in enumerate(times):
+            f = Path(tmp) / f"f{i}.png"
+            subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.2f}", "-i", str(video),
+                            "-frames:v", "1", str(f)])
+            if f.exists():
+                out.append(Image.open(f).convert("RGB").copy())
+    return out
+
+
+def _clean_still(frames):
+    """Standbild-Video: wandernde Wasserzeichen entfernen. Wo sich die Bilder unterscheiden,
+    wird je Bildblock das Bild mit der wenigsten weißen Logo-Schrift genommen."""
+    import numpy as np
+    size = frames[0].size
+    arr = np.stack([np.asarray(f.resize(size)) for f in frames]).astype(np.int16)
+    med = np.median(arr, axis=0)
+    dev = np.abs(arr - med).mean(axis=3)                  # Abweichung je Bild und Pixel
+    if float(np.median(dev)) > 6 or float(np.mean(dev > 25)) > 0.25:
+        return None                                       # bewegtes Video – kein Standbild
+    out = med.copy()
+    spread = (arr.max(axis=0) - arr.min(axis=0)).mean(axis=2) > 40   # dort wandert etwas
+    white = arr.min(axis=3) > 225                          # fast weiße Pixel je Bild
+    H, W = spread.shape
+    bs = 24
+    for y in range(0, H, bs):
+        for x in range(0, W, bs):
+            if spread[y:y + bs, x:x + bs].mean() < 0.01:
+                continue
+            counts = white[:, y:y + bs, x:x + bs].reshape(len(arr), -1).sum(axis=1)
+            best = counts.min()
+            pick = [i for i in range(len(arr)) if counts[i] <= best + 2]
+            out[y:y + bs, x:x + bs] = np.median(arr[pick, y:y + bs, x:x + bs], axis=0)
+    return out.astype("uint8")
+
+
+def cover_from_video(video: Path, dest: Path):
+    """Sauberes Cover aus dem Video. Hochformat → mittiges Quadrat."""
+    from PIL import Image
+    frames = _frames(video)
+    if not frames:
+        return None
+    still = _clean_still(frames) if len(frames) >= 4 else None
+    img = Image.fromarray(still) if still is not None else frames[len(frames) // 2]
+    w, h = img.size
+    if abs(w - h) / max(w, h) > 0.12:
+        s_ = min(w, h)
+        img = img.crop(((w - s_) // 2, (h - s_) // 2, (w - s_) // 2 + s_, (h - s_) // 2 + s_))
+    if img.width > 1000:
+        img = img.resize((1000, 1000))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    img.save(dest, "JPEG", quality=92)
+    return dest
+
+
+def _ocr_vision(img: Path):
+    import Vision                                     # pyobjc – nur auf dem Mac
+    from Foundation import NSURL
+    req = Vision.VNRecognizeTextRequest.alloc().init()
+    req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+    req.setRecognitionLanguages_(["ru-RU", "uk-UA", "de-DE", "en-US"])
+    req.setUsesLanguageCorrection_(True)
+    handler = Vision.VNImageRequestHandler.alloc().initWithURL_options_(NSURL.fileURLWithPath_(str(img)), None)
+    handler.performRequests_error_([req], None)
+    lines = []
+    for obs in req.results() or []:
+        cand = obs.topCandidates_(1)
+        if not cand:
+            continue
+        bb = obs.boundingBox()                         # normiert, Ursprung unten links
+        lines.append({"text": str(cand[0].string()).strip(), "conf": float(cand[0].confidence()),
+                      "h": float(bb.size.height), "y": 1 - float(bb.origin.y + bb.size.height),
+                      "x": float(bb.origin.x), "w": float(bb.size.width)})
+    return lines
+
+
+def _ocr_tesseract(img: Path):
+    """Notlösung (z. B. Linux/Test): tesseract, falls installiert."""
+    from PIL import Image
+    if not shutil.which("tesseract"):
+        return []
+    W, H = Image.open(img).size
+    r = subprocess.run(["tesseract", str(img), "-", "-l", "rus+eng+deu", "--psm", "11", "tsv"],
+                       capture_output=True, text=True, errors="ignore")
+    words = {}
+    for row in r.stdout.splitlines()[1:]:
+        c = row.split("\t")
+        if len(c) < 12 or not c[11].strip() or float(c[10]) < 40:
+            continue
+        key = (c[2], c[3], c[4])
+        x, y, w, h = map(int, c[6:10])
+        words.setdefault(key, []).append((x, y, w, h, c[11]))
+    lines = []
+    for ws in words.values():
+        x0 = min(a[0] for a in ws); y0 = min(a[1] for a in ws)
+        x1 = max(a[0] + a[2] for a in ws); y1 = max(a[1] + a[3] for a in ws)
+        lines.append({"text": " ".join(a[4] for a in ws), "conf": 1.0, "h": (y1 - y0) / H, "y": y0 / H,
+                      "x": x0 / W, "w": (x1 - x0) / W})
+    return lines
+
+
+def ocr_lines(img: Path):
+    try:
+        return _ocr_vision(img)
+    except Exception:  # noqa: BLE001
+        return _ocr_tesseract(img)
+
+
+def _nice(t: str) -> str:
+    t = re.sub(r"\s+", " ", t).strip(" .·-–—|•\"'")
+    letters = [c for c in t if c.isalpha()]
+    if letters and sum(c.isupper() for c in letters) / len(letters) > 0.8 and len(letters) > 3:
+        t = t[:1].upper() + t[1:].lower()          # „КАЗАХСТАН“ → „Казахстан“
+    return t
+
+
+def suggest_from_lines(lines):
+    """Größte Zeile = Titel (+ direkt darunter stehende Unterzeile), größter Name im unteren Teil = Interpret."""
+    good = [l for l in lines if len(re.sub(r"\W", "", l["text"])) >= 2 and not JUNK.search(l["text"])
+            and l.get("conf", 1) >= 0.3]
+    if not good:
+        return {}
+    good.sort(key=lambda l: -l["h"])
+    title_l = good[0]
+    title = _nice(title_l["text"])
+    used = {id(title_l)}
+    # Unterzeile direkt unter dem Titel (z. B. „моя родина“ unter „КАЗАХСТАН“)
+    below = [l for l in good if id(l) not in used and 0 <= l["y"] - (title_l["y"] + title_l["h"]) < title_l["h"] * 0.9
+             and l["h"] >= title_l["h"] * 0.35 and l["x"] < title_l["x"] + title_l["w"] and l["x"] + l["w"] > title_l["x"]]
+    if below:
+        sub = min(below, key=lambda l: l["y"])
+        title = f"{title} {_nice(sub['text']).lower() if sub['text'].islower() else _nice(sub['text'])}"
+        used.add(id(sub))
+    rest = [l for l in good if id(l) not in used and l["h"] >= title_l["h"] * 0.25]
+    low = [l for l in rest if l["y"] > 0.55] or rest
+    artist = _nice(max(low, key=lambda l: l["h"])["text"]) if low else ""
+    return {k: v for k, v in {"title": title[:100], "artist": artist[:80]}.items() if v}
+
+
+def analyze_picture(img: Path) -> dict:
+    try:
+        return suggest_from_lines(ocr_lines(img))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+
+# ---------------------------------------------------------- Titel/Interpret von Hand ändern ---
+
+def _move_unique(src: Path, dest: Path) -> Path:
+    dest = unique(dest) if dest != src else dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest != src:
+        shutil.move(str(src), str(dest))
+    return dest
+
+
+def retag(entry: dict, title: str, artist: str, new_cover: bool = False) -> dict:
+    """Tags neu schreiben, Datei umbenennen und auf der Festplatte in den richtigen Interpreten-Ordner legen."""
+    title, artist = title.strip()[:100], artist.strip()[:80]
+    meta = {"title": title, "artist": artist}
+    extra = {}
+    newc = COVERS_DIR / f"{Path(entry.get('id', '')).name}.new.jpg"
+    if new_cover and newc.is_file():
+        final = COVERS_DIR / f"{Path(entry['id']).name}.jpg"
+        os.replace(newc, final)
+        entry["cover_local"] = str(final)
+        extra = {"cover_local": str(final), "thumb": f"/api/cover/{entry['id']}?v={int(_time.time())}"}
+    if entry.get("cover_local") and Path(entry["cover_local"]).is_file():
+        meta["cover"] = entry["cover_local"]
+    name = f"{clean(artist or 'Unbekannt')} - {clean(title)}"
+    changes = {"title": title, "uploader": artist, "song": title, "artist": artist, **extra}
+    root = target_dir()
+    for key in ("file", "saved_to"):
+        p = Path(entry[key]) if entry.get(key) else None
+        if not p or not p.is_file():
+            continue
+        write_tags(p, meta)
+        if key == "saved_to" and root and str(p).startswith(str(root)):
+            old_dir = p.parent
+            newp = _move_unique(p, root / clean(artist or "Unbekannt") / f"{name}{p.suffix}")
+            try:
+                if old_dir != newp.parent and not any(old_dir.iterdir()):
+                    old_dir.rmdir()                       # leeren alten Interpreten-Ordner aufräumen
+            except OSError:
+                pass
+        else:
+            newp = _move_unique(p, p.with_name(f"{name}{p.suffix}"))
+        changes[key] = str(newp)
+        if key == "file":
+            changes["filename"] = newp.name
+    changes["ocr"] = False
+    with _hlock:
+        h = load_history()
+        for e in h:
+            if e.get("id") == entry.get("id"):
+                e.update({k: v for k, v in changes.items() if k in ("title", "uploader", "file", "saved_to", "ocr", "thumb", "cover_local")})
+        HISTORY_FILE.write_text(json.dumps(h[:200], ensure_ascii=False))
+    _lib_cache["t"] = 0
+    return changes
+
+
+# ---------------------------------------------------------- TikTok-Abspann erkennen ---
+
+def detect_outro(video: Path):
+    """Findet den TikTok-Abspann am Ende (einfarbiger Hintergrund mit Logo + Benutzername).
+    Gibt die Zeit zurück, ab der abgeschnitten werden soll – oder None."""
+    dur = duration(video)
+    if dur < 6:
+        return None
+    start = max(0.0, dur - 10.0)
+    fps, S = 10, 64
+    r = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(video),
+                        "-vf", f"fps={fps},scale={S}:{S},format=gray", "-f", "rawvideo", "-"],
+                       capture_output=True)
+    data = r.stdout
+    n = len(data) // (S * S)
+    if n < 10:
+        return None
+    import numpy as np
+    frames = np.frombuffer(data[: n * S * S], dtype=np.uint8).reshape(n, S * S).astype(np.int16)
+
+    def card(f):
+        med = np.median(f)
+        return float(np.mean(np.abs(f - med) < 18)) > 0.78   # fast alles eine Farbe → Abspann
+
+    flags = [card(f) for f in frames]
+    if not flags[-1]:
+        return None
+    i = n - 1
+    while i > 0 and flags[i - 1]:
+        i -= 1
+    length = (n - i) / fps
+    if not (1.0 <= length <= 8.0) or i == 0:
+        return None                                    # zu kurz/zu lang oder das ganze Video ist einfarbig
+    if card(frames[max(0, i - 5)]):
+        return None
+    return round(start + i / fps, 2)
+
+
+# ---------------------------------------------------------- Eigenes Cover hochladen ---
+
+def save_cover_upload(job_id: str, data: bytes) -> Path:
+    """Bild annehmen, mittig quadratisch zuschneiden, auf max. 1000×1000 verkleinern.
+    Wird erst beim Speichern übernommen (bis dahin <id>.new.jpg)."""
+    from PIL import Image, ImageOps
+    import io
+    try:
+        import pillow_heif                         # iPhone-Fotos im HEIC-Format
+        pillow_heif.register_heif_opener()
+    except Exception:  # noqa: BLE001
+        pass
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+    w, h = img.size
+    s_ = min(w, h)
+    img = img.crop(((w - s_) // 2, (h - s_) // 2, (w - s_) // 2 + s_, (h - s_) // 2 + s_))
+    if s_ > 1000:
+        img = img.resize((1000, 1000), Image.LANCZOS)
+    COVERS_DIR.mkdir(exist_ok=True)
+    dest = COVERS_DIR / f"{Path(job_id).name}.new.jpg"
+    img.save(dest, "JPEG", quality=92)
+    return dest
+
+
+# ---------------------------------------------------------- Song löschen (in den Papierkorb) ---
+
+def _to_trash(p: Path):
+    try:
+        from send2trash import send2trash        # macOS: echter Papierkorb, wiederherstellbar
+        send2trash(str(p))
+    except Exception:  # noqa: BLE001
+        p.unlink(missing_ok=True)
+
+
+def delete_song(entry: dict) -> int:
+    """Datei(en) in den Papierkorb, Eintrag aus dem Verlauf entfernen. Gibt Anzahl gelöschter Dateien zurück."""
+    n = 0
+    root = target_dir()
+    for key in ("file", "saved_to"):
+        p = Path(entry[key]) if entry.get(key) else None
+        if p and p.is_file():
+            parent = p.parent
+            _to_trash(p)
+            n += 1
+            try:                                   # leeren Interpreten-Ordner auf der Festplatte aufräumen
+                if key == "saved_to" and root and parent != root and str(parent).startswith(str(root)) \
+                        and not any(x for x in parent.iterdir() if not x.name.startswith(".")):
+                    for x in parent.iterdir():
+                        x.unlink(missing_ok=True)
+                    parent.rmdir()
+            except OSError:
+                pass
+    for c in (COVERS_DIR / f"{Path(entry.get('id', '')).name}.jpg", COVERS_DIR / f"{Path(entry.get('id', '')).name}.new.jpg"):
+        c.unlink(missing_ok=True)
+    with _hlock:
+        h = [e for e in load_history() if e.get("id") != entry.get("id")]
+        HISTORY_FILE.write_text(json.dumps(h, ensure_ascii=False))
+    _lib_cache["t"] = 0
+    return n
