@@ -1,10 +1,8 @@
 {
-  "version": "3.9",
+  "version": "4.0",
   "date": "31.12.2026",
   "items": [
-    "Bessere Song-Erkennung: Zack prüft mehrere Stellen und nimmt nur Treffer, die sich bestätigen",
-    "Erkennt jetzt auch „sped up“- und „slowed“-Versionen von TikTok",
-    "Kein „Originalton – Nutzername“, keine Hashtags und Emojis mehr in Titel und Interpret",
-    "Cover in höherer Auflösung (1000×1000)"
+    "Neu: Update-Knopf auf der Startseite – erscheint, sobald eine neue Version da ist",
+    "Ein Tipp auf „Aktualisieren“ genügt, Zack startet neu und lädt die Seite selbst"
   ]
 }

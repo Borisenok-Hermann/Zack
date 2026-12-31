@@ -54,6 +54,17 @@
   /* Karten mit Eck-Markierungen */
   .glass,.card{background:var(--panel);border:1px solid var(--edge);border-radius:6px}
   .card{position:relative;padding:16px;margin-bottom:14px}
+  .updbar{display:flex;align-items:center;gap:12px;padding:12px 12px 12px 14px;margin-bottom:14px;border-radius:18px;
+    background:color-mix(in srgb,var(--accent) 12%,var(--panel));border:1px solid color-mix(in srgb,var(--accent) 35%,transparent)}
+  .updbar[hidden]{display:none}
+  .ub-ic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;flex:none;background:var(--accent);color:var(--on-accent)}
+  .ub-ic svg{width:18px;height:18px}
+  .ub-tx{flex:1;min-width:0}
+  .ub-tx b{display:block;font-size:15px}
+  .ub-tx small{display:block;color:var(--muted);font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #updBarBtn{flex:none;padding:10px 14px;border-radius:12px;background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+  #updBarBtn:disabled{opacity:.6}
+
   .card::before{content:"";position:absolute;inset:-1px;pointer-events:none;
     background:linear-gradient(var(--accent),var(--accent)) left top/10px 1.5px,linear-gradient(var(--accent),var(--accent)) left top/1.5px 10px,
       linear-gradient(var(--accent),var(--accent)) right bottom/10px 1.5px,linear-gradient(var(--accent),var(--accent)) right bottom/1.5px 10px;
@@ -367,6 +378,12 @@ darkMQ.addEventListener("change", () => applyLook(LOOK));
     <button class="ver" id="verBtn">v…</button>
     <button class="ver gear" id="setBtn" aria-label="Einstellungen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   </header>
+
+  <div class="updbar" id="updBar" hidden>
+    <div class="ub-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg></div>
+    <div class="ub-tx"><b id="updBarT">Update verfügbar</b><small id="updBarS">Neue Funktionen und Verbesserungen</small></div>
+    <button type="button" id="updBarBtn">Aktualisieren</button>
+  </div>
 
   <section class="card">
     <div class="seg mode" id="mode" style="margin:0 0 16px">
@@ -1107,6 +1124,10 @@ $("#setSave").onclick = async () => {
 let updState = null;
 function showUpd(u){
   updState = u;
+  const bar = $("#updBar");
+  bar.hidden = !(u.newer || u.installing);
+  if(u.installing){ $("#updBarT").textContent = `Zack ${u.latest} wird installiert …`; $("#updBarS").textContent = "Gleich startet Zack neu"; $("#updBarBtn").disabled = true; }
+  else if(u.newer){ $("#updBarT").textContent = `Zack ${u.latest} ist da`; $("#updBarS").textContent = (u.items && u.items[0]) || "Neue Funktionen und Verbesserungen"; $("#updBarBtn").disabled = false; }
   const t = $("#updTxt"), b = $("#updBtn");
   b.disabled = false;
   if(u.installing){ t.textContent = `Installiere Zack ${u.latest} … gleich startet Zack neu.`; b.disabled = true; b.textContent = "Wird installiert …"; return; }
@@ -1131,18 +1152,30 @@ function waitRestart(oldVer){
   };
   setTimeout(tick, 4000);
 }
+async function doUpdate(){
+  if(!updState || !updState.newer) return;
+  if(!confirm(`Zack auf Version ${updState.latest} aktualisieren? Zack startet dabei kurz neu.`)) return;
+  $("#updBtn").disabled = $("#updBarBtn").disabled = true;
+  const r = await fetch("/api/update/install", {method:"POST"});
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok){ $("#updBtn").disabled = $("#updBarBtn").disabled = false; return alert(j.error || "Update fehlgeschlagen."); }
+  showUpd({...updState, installing: true});
+  waitRestart(updState.current);
+}
+$("#updBarBtn").onclick = doUpdate;
+async function homeUpd(){
+  try{
+    let u = await (await fetch("/api/update")).json();
+    if(!u.installing && Date.now() / 1000 - (u.checked || 0) > 1800)
+      u = await (await fetch("/api/update/check", {method:"POST"})).json();
+    showUpd(u);
+  }catch(e){}
+}
+homeUpd();
+document.addEventListener("visibilitychange", () => { if(!document.hidden) homeUpd(); });
 $("#updBtn").onclick = async () => {
   const b = $("#updBtn");
-  if(updState && updState.newer){
-    if(!confirm(`Zack auf Version ${updState.latest} aktualisieren? Zack startet dabei kurz neu.`)) return;
-    b.disabled = true;
-    const r = await fetch("/api/update/install", {method:"POST"});
-    const j = await r.json().catch(() => ({}));
-    if(!r.ok){ b.disabled = false; return alert(j.error || "Update fehlgeschlagen."); }
-    showUpd({...updState, installing: true});
-    waitRestart(updState.current);
-    return;
-  }
+  if(updState && updState.newer) return doUpdate();
   b.disabled = true; b.textContent = "Suche …";
   try{ showUpd(await (await fetch("/api/update/check", {method:"POST"})).json()); }
   catch(e){ b.disabled = false; b.textContent = "Nach Updates suchen"; }

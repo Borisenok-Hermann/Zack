@@ -25,8 +25,12 @@ import updater
 
 tiktok_photo = library.tiktok_photo
 
-VERSION = "3.9"
+VERSION = "4.0"
 CHANGELOG = [
+    {"version": "4.0", "date": "31.12.2026", "items": [
+        "Neu: Update-Knopf auf der Startseite – erscheint, sobald eine neue Version da ist",
+        "Ein Tipp auf „Aktualisieren“ genügt, Zack startet neu und lädt die Seite selbst",
+    ]},
     {"version": "3.9", "date": "31.12.2026", "items": [
         "Bessere Song-Erkennung: Zack prüft mehrere Stellen und nimmt nur Treffer, die sich bestätigen",
         "Erkennt jetzt auch „sped up“- und „slowed“-Versionen von TikTok",
