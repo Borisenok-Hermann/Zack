@@ -1185,7 +1185,7 @@ document.addEventListener("visibilitychange", () => { if(!document.hidden) homeU
 setInterval(async () => {
   try{
     const i = await (await fetch("/api/info", {cache:"no-store"})).json();
-    const busy = document.querySelector(".sheet.open") || [...document.querySelectorAll("#list .s")].some(x => /Lade|Wandle|Erkenne|Lese/.test(x.textContent));
+    const busy = document.querySelector(".sheet.open") || !$("#aud").paused || [...document.querySelectorAll("#list .s")].some(x => /Lade|Wandle|Erkenne|Lese/.test(x.textContent));
     if(window.APPVER && i.version !== window.APPVER && !busy) location.reload();
     else if(!document.hidden) homeUpd();
   }catch(e){}
