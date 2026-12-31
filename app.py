@@ -25,8 +25,14 @@ import updater
 
 tiktok_photo = library.tiktok_photo
 
-VERSION = "4.0"
+VERSION = "4.1"
 CHANGELOG = [
+    {"version": "4.1", "date": "31.12.2026", "items": [
+        "Neu: „TikTok-Angaben übernehmen“ – Titel, Interpret und Cover kommen direkt von TikTok",
+        "Ideal für KI- und selbst gesungene Songs, die Shazam nicht kennt",
+        "Eigener Ton: Videobild als Cover · bekannter Song: Song-Cover von TikTok",
+        "Cover werden quadratisch und dauerhaft gespeichert",
+    ]},
     {"version": "4.0", "date": "31.12.2026", "items": [
         "Neu: Update-Knopf auf der Startseite – erscheint, sobald eine neue Version da ist",
         "Ein Tipp auf „Aktualisieren“ genügt, Zack startet neu und lädt die Seite selbst",

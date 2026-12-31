@@ -524,6 +524,10 @@ darkMQ.addEventListener("change", () => applyLook(LOOK));
     <label class="sw"><input type="checkbox" id="sRec"><span></span></label>
   </div>
   <div class="set-row">
+    <div>TikTok-Angaben übernehmen<small>Titel, Interpret und Cover so wie auf TikTok – ideal für KI- und selbst gesungene Songs. Shazam nur, wenn TikTok nichts liefert.</small></div>
+    <label class="sw"><input type="checkbox" id="sTT"><span></span></label>
+  </div>
+  <div class="set-row">
     <div>Lautstärke angleichen<small>Leise Songs werden lauter, alle gleich laut – ohne Übersteuern</small></div>
     <label class="sw"><input type="checkbox" id="sNorm"><span></span></label>
   </div>
@@ -618,7 +622,7 @@ function render(el, j){
       <div class="s">${done ? `${j.uploader ? esc(j.uploader)+" · " : ""}${j.format.toUpperCase()} · ${fmtSize(j.size)}`
                            : esc(j.phase) + (j.progress && !err ? ` · ${Math.round(j.progress)} %` : "")}</div>
       ${done && j.trimmed ? `<div class="ocrhint">TikTok-Abspann entfernt (${String(j.trimmed).replace(".", ",")} s)</div>` : ""}
-      ${done ? `<div class="ocrhint">${j.editable ? (j.unsure ? "Unsicher erkannt – bitte prüfen · " : j.ocr ? "Aus dem Videobild gelesen · " : "Nicht erkannt · ") : ""}<a href="#" class="edit" data-id="${esc(j.id)}">Bearbeiten</a></div>` : ""}
+      ${done ? `<div class="ocrhint">${j.editable ? (j.source === "tiktok" ? "Von TikTok übernommen · " : j.unsure ? "Unsicher erkannt – bitte prüfen · " : j.ocr ? "Aus dem Videobild gelesen · " : "Nicht erkannt · ") : ""}<a href="#" class="edit" data-id="${esc(j.id)}">Bearbeiten</a></div>` : ""}
       ${done && j.saved_to ? `<div class="saved">Auf Festplatte gespeichert</div>` : ""}
       ${done && j.save_error ? `<div class="warn">${esc(j.save_error)}</div>` : ""}
       ${err ? `<div class="err">${esc(j.error)}</div>` :
@@ -1081,6 +1085,7 @@ function fillSettings(d){
   $("#sNorm").checked = d.settings.normalize !== false;
   $("#sTrim").checked = d.settings.trim_outro !== false;
   $("#sUpd").checked = d.settings.auto_update !== false;
+  $("#sTT").checked = d.settings.tiktok_meta !== false;
   loadUpd();
   setCk(d.settings.cookie_browser || "");
   showCookies(d.cookies);
@@ -1112,7 +1117,7 @@ $("#setBtn").onclick = async () => {
   try{ fillSettings(await (await fetch("/api/settings")).json()); }catch(e){}
 };
 $("#setSave").onclick = async () => {
-  const body = {auto_update: $("#sUpd").checked, trim_outro: $("#sTrim").checked, normalize: $("#sNorm").checked, recognize: $("#sRec").checked, auto_save: $("#sAuto").checked, cookie_browser: ckBrowser, mode: draft.mode, accent: draft.accent, design: draft.design,
+  const body = {tiktok_meta: $("#sTT").checked, auto_update: $("#sUpd").checked, trim_outro: $("#sTrim").checked, normalize: $("#sNorm").checked, recognize: $("#sRec").checked, auto_save: $("#sAuto").checked, cookie_browser: ckBrowser, mode: draft.mode, accent: draft.accent, design: draft.design,
                 volume: selVol, subfolder: $("#sSub").value.trim()};
   if(body.auto_save && !body.volume) return alert("Bitte zuerst eine Festplatte auswählen.");
   await fetch("/api/settings", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});

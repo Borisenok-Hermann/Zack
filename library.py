@@ -19,7 +19,7 @@ BASE = Path(__file__).resolve().parent
 SETTINGS_FILE = BASE / "settings.json"
 COOKIE_FILE = BASE / "cookies.txt"
 HISTORY_FILE = BASE / "history.json"
-DEFAULTS = {"auto_save": False, "recognize": True, "volume": "", "subfolder": "Musik", "cookie_browser": "", "mode": "auto", "accent": "original", "design": "glass", "normalize": True, "trim_outro": True, "auto_update": True}
+DEFAULTS = {"auto_save": False, "recognize": True, "volume": "", "subfolder": "Musik", "cookie_browser": "", "mode": "auto", "accent": "original", "design": "glass", "normalize": True, "trim_outro": True, "auto_update": True, "tiktok_meta": True}
 AUDIO_EXT = {".mp3", ".m4a"}
 ACCENTS = {"original", "signal", "phosphor", "mint", "aurora", "terra", "honey", "sky", "teal",
            "blue", "indigo", "violet", "rose", "orange", "green", "black"}
@@ -264,6 +264,44 @@ def from_source(info: dict, fallback_title: str) -> dict:
     }.items() if v}
 
 
+def _tt_music_page(url):
+    """Musikangaben (Titel, Interpret, Cover) von der TikTok-Seite – Zusatzinfo, darf scheitern."""
+    try:
+        sess = _tt_session(COOKIE_FILE if load_settings().get("cookie_browser") == "file" else None)
+        item = _tt_item(sess.get(url, timeout=10).text)
+        return item.get("music") or {}, item
+    except Exception:  # noqa: BLE001
+        return {}, {}
+
+
+def tiktok_meta(info: dict, fallback_title: str) -> dict:
+    """Titel, Interpret und Cover so, wie sie auf TikTok stehen – für KI- und selbst gesungene Songs,
+    die Shazam nicht kennt. Bei „Originalton“ ohne eigenen Namen wird die Video-Beschreibung zum Titel."""
+    info = info or {}
+    track = info.get("track") or ""
+    artist = info.get("artist") or (info.get("artists") or [None])[0] or ""
+    mcover, original = info.get("music_cover"), info.get("music_original")
+    if mcover is None and info.get("webpage_url"):
+        music, item = _tt_music_page(info["webpage_url"])
+        if music:
+            track = music.get("title") or track
+            artist = music.get("authorName") or artist
+            mcover = music.get("coverLarge") or music.get("coverMedium")
+            original = bool(music.get("original"))
+    default_name = bool(track) and bool(_ORIGINAL.search(track))
+    title = (clean_caption(track) if track and not default_name else "") \
+        or clean_caption(info.get("description") or info.get("title")) or fallback_title
+    if not artist or default_name:
+        artist = artist or info.get("uploader") or info.get("creator") or ""
+    # Eigener Ton (KI/selbst gesungen): Videobild als Cover – sonst das Song-Cover von TikTok
+    if original or default_name:
+        cover = info.get("thumbnail") or info.get("first_image") or mcover
+    else:
+        cover = mcover or info.get("thumbnail") or info.get("first_image")
+    return {k: v for k, v in {"title": title, "artist": clean_caption(artist) or artist,
+                              "album": info.get("album"), "cover": cover}.items() if v}
+
+
 # ---------------------------------------------------------- Tags ---
 
 def fetch(url):
@@ -368,6 +406,21 @@ def process(path: Path, info: dict, fallback_title: str, job: dict, video: Path 
         return path
 
     meta = {}
+    site = ((info or {}).get("extractor_key") or (info or {}).get("extractor") or "").lower()
+    if "tiktok" in site and s.get("tiktok_meta", True):
+        job["phase"] = "Übernehme Angaben von TikTok"
+        tt = tiktok_meta(info, fallback_title)
+        if tt.get("title") and tt.get("artist"):
+            job.update(source="tiktok", editable=True, recognized=False)
+            try:  # Cover lokal ablegen – TikTok-Bildlinks laufen nach ein paar Tagen ab
+                data, _m = _cover_bytes(tt.get("cover"))
+                if data:  # quadratisch (1:1) und als JPEG, damit das iPhone es anzeigt
+                    loc = COVERS_DIR / f"{job['id']}.jpg"
+                    os.replace(save_cover_upload(job["id"], data), loc)
+                    tt["cover"] = job["cover_local"] = str(loc)
+            except Exception:  # noqa: BLE001
+                pass
+            return _finish(path, tt, fallback_title, job, s)
     src_meta = from_source(info, fallback_title)
     hint = {"title": info.get("track")} if info and info.get("track") and not _ORIGINAL.search(info["track"]) else None
     if s.get("recognize"):
@@ -394,6 +447,11 @@ def process(path: Path, info: dict, fallback_title: str, job: dict, video: Path 
                 job["ocr"] = True
         job["editable"] = True
 
+    return _finish(path, meta, fallback_title, job, s)
+
+
+def _finish(path: Path, meta: dict, fallback_title: str, job: dict, s: dict):
+    """Tags schreiben, umbenennen und auf die Festplatte kopieren."""
     job["phase"] = "Schreibe Tags"
     try:
         write_tags(path, meta)
@@ -1040,11 +1098,15 @@ def _tt_fetch_slideshow(url, out_dir: Path, cookie_file=None):
     info = {
         "id": item.get("id"),
         "title": item.get("desc") or music.get("title") or "TikTok-Slideshow",
-        "track": music.get("title") if not music.get("original") else None,
-        "artist": music.get("authorName") if not music.get("original") else None,
+        "track": music.get("title") or None,
+        "artist": music.get("authorName") or None,
         "album": music.get("album") or None,
         "uploader": author.get("nickname") or author.get("uniqueId"),
         "thumbnail": cover,
+        "music_cover": cover,
+        "music_original": bool(music.get("original")),
+        "first_image": next((((im.get("imageURL") or {}).get("urlList") or [None])[0]
+                             for im in (item.get("imagePost") or {}).get("images") or []), None),
         "extractor_key": "TikTok",
     }
     return audio, images, info
