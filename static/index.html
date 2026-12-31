@@ -640,9 +640,10 @@ function renderWho(el, j){
     <div class="body">
       ${j.recognized
         ? `<div class="t">${esc(j.song)}</div>
-           <div class="s">${esc(j.artist)}${j.album ? " · " + esc(j.album) : ""}${j.year ? " · " + esc(j.year) : ""}</div>`
+           <div class="s">${esc(j.artist)}${j.album ? " · " + esc(j.album) : ""}${j.year ? " · " + esc(j.year) : ""}</div>
+           ${j.source === "tiktok" ? `<div class="s">Angaben von TikTok</div>` : ""}`
         : `<div class="t">Nicht erkannt</div>
-           <div class="s">${j.uploader ? "TikTok-Ton von " + esc(j.uploader) : "Shazam kennt diesen Ton nicht."}</div>`}
+           <div class="s">${j.uploader ? "TikTok-Ton von " + esc(j.uploader) : "Keine Angaben gefunden."}</div>`}
     </div>
     <a href="#" class="get">Laden</a>`;
   el.querySelector("a.get").onclick = e => { e.preventDefault(); el.remove(); start(j.url); };

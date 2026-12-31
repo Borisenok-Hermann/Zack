@@ -1,11 +1,8 @@
 {
-  "version": "4.2",
+  "version": "4.3",
   "date": "31.12.2026",
   "items": [
-    "Shazam ist jetzt standardmäßig aus – erkannte bei Remixen und KI-Songs oft das falsche Original",
-    "Zack liest Titel und Interpret aus dem Videobild: „Remix DJ Rus“ → Interpret DJ Rus, Titel „… (DJ Rus Remix)“",
-    "Werbezeilen wie „Понравился трек? Подпишись“ werden ignoriert",
-    "Cover wird klug zugeschnitten: Gesicht und Titel bleiben drin statt stumpf die Mitte",
-    "Shazam lässt sich in den Einstellungen wieder einschalten, „Wer singt das?“ bleibt"
+    "„Wer singt das?“ fragt bei TikTok nicht mehr Shazam, sondern nimmt die TikTok-Angaben und den Text auf dem Cover",
+    "Shazam riet dort oft komplett falsche Songs"
   ]
 }

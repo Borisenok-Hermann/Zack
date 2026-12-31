@@ -25,8 +25,12 @@ import updater
 
 tiktok_photo = library.tiktok_photo
 
-VERSION = "4.2"
+VERSION = "4.3"
 CHANGELOG = [
+    {"version": "4.3", "date": "31.12.2026", "items": [
+        "„Wer singt das?“ fragt bei TikTok nicht mehr Shazam, sondern nimmt die TikTok-Angaben und den Text auf dem Cover",
+        "Shazam riet dort oft komplett falsche Songs",
+    ]},
     {"version": "4.2", "date": "31.12.2026", "items": [
         "Shazam ist jetzt standardmäßig aus – erkannte bei Remixen und KI-Songs oft das falsche Original",
         "Zack liest Titel und Interpret aus dem Videobild: „Remix DJ Rus“ → Interpret DJ Rus, Titel „… (DJ Rus Remix)“",
@@ -394,17 +398,57 @@ def run_job(job_id, url, fmt, quality):
         job.update(status="fehler", phase="Fehler", error=friendly_error(msg)[:400])
 
 
+def identify_tiktok(job, url, is_photo, out_dir: Path):
+    """„Wer singt das?“ bei TikTok: Angaben von TikTok + Text auf dem Cover – ohne Shazam."""
+    job.update(phase="Lese Angaben von TikTok", progress=30)
+    info = None
+    try:
+        opts = build_opts(out_dir, "m4a", "0", job)
+        opts.pop("postprocessors", None)
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception:
+        if not is_photo:
+            raise
+    if info is None:
+        _a, imgs, info = tiktok_photo.fetch_slideshow(url, out_dir, _cookie_file())
+    info.setdefault("extractor_key", "TikTok")
+    tt = library.tiktok_meta(info, info.get("title") or "TikTok")
+    weak = tt.pop("weak", False)
+    thumb = tt.get("cover") or ""
+    job.update(phase="Lese Text auf dem Cover", progress=70)
+    try:
+        data, _m = library._cover_bytes(tt.get("cover"))
+        if data:
+            from PIL import Image
+            import io
+            loc = library.save_smart_cover(Image.open(io.BytesIO(data)), library.COVERS_DIR / f"{job['id']}.jpg")
+            thumb = f"/api/cover/{job['id']}"
+            sugg = library.suggest_from_lines(library._last_lines.pop(str(loc), []))
+            if weak and sugg.get("title"):
+                tt.update(sugg)
+    except Exception:  # noqa: BLE001
+        pass
+    found = bool(tt.get("title"))
+    job.update(status="erkannt", phase="Von TikTok" if found else "Nicht erkannt", recognized=found,
+               source="tiktok", progress=100, song=tt.get("title") or "", artist=tt.get("artist") or "",
+               album=tt.get("album") or "", year="", thumb=thumb,
+               title=tt.get("title") or url, uploader=tt.get("artist") or "")
+
+
 def run_identify(job_id, url):
     """Nur den Ton laden und den Song erkennen – ohne zu speichern."""
     job = jobs[job_id]
     out_dir = DL_DIR / job_id
     out_dir.mkdir(exist_ok=True)
     try:
+        url, is_photo = tiktok_photo.resolve(url, _cookie_file())
+        if library._tt_is_tiktok(url) and library.load_settings().get("tiktok_meta", True):
+            return identify_tiktok(job, url, is_photo, out_dir)
         opts = build_opts(out_dir, "m4a", "0", job)
         opts.pop("postprocessors", None)
         opts.pop("writethumbnail", None)
         opts["format"] = "bestaudio/best"
-        url, is_photo = tiktok_photo.resolve(url, _cookie_file())
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=True)
