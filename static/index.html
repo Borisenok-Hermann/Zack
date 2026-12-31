@@ -3,7 +3,7 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Zack">
@@ -100,7 +100,7 @@
   .seg button.on{background:var(--accent);color:var(--on-accent)}
   .row{display:flex;justify-content:space-between;align-items:center;margin-top:14px;color:var(--muted);
     font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.14em}
-  .row select{padding:8px 10px;font-size:14px;text-transform:none;letter-spacing:0;font-weight:400}
+  .row select{padding:8px 10px;font-size:16px;text-transform:none;letter-spacing:0;font-weight:400}
   .or{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.14em;margin:16px 0 0}
   .or::before,.or::after{content:"";flex:1;height:1px;background:var(--edge)}
 
@@ -342,6 +342,8 @@
     background:linear-gradient(90deg,var(--accent),var(--accent2)) 0/var(--p,0%) 100% no-repeat,var(--panel2)}
   html[data-design=glass] .player input[type=range]::-webkit-slider-thumb{border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
   .appicon{display:none;width:52px;height:52px;border-radius:13px;flex:none}
+  html,body,button,a,input,select,label,.card{touch-action:manipulation}
+  input,select,textarea{font-size:max(16px,1em)}
 </style>
 <script>
 /* Darstellung + Akzentfarbe sofort anwenden (ohne Aufblitzen) */

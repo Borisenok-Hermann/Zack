@@ -25,8 +25,11 @@ import updater
 
 tiktok_photo = library.tiktok_photo
 
-VERSION = "4.3"
+VERSION = "4.4"
 CHANGELOG = [
+    {"version": "4.4", "date": "31.12.2026", "items": [
+        "Kein Hineinzoomen mehr beim Doppeltippen oder beim Tippen in Eingabefelder auf dem iPhone",
+    ]},
     {"version": "4.3", "date": "31.12.2026", "items": [
         "„Wer singt das?“ fragt bei TikTok nicht mehr Shazam, sondern nimmt die TikTok-Angaben und den Text auf dem Cover",
         "Shazam riet dort oft komplett falsche Songs",
