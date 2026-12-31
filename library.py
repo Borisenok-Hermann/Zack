@@ -19,7 +19,7 @@ BASE = Path(__file__).resolve().parent
 SETTINGS_FILE = BASE / "settings.json"
 COOKIE_FILE = BASE / "cookies.txt"
 HISTORY_FILE = BASE / "history.json"
-DEFAULTS = {"auto_save": False, "recognize": True, "volume": "", "subfolder": "Musik", "cookie_browser": "", "mode": "auto", "accent": "original", "design": "glass", "normalize": True, "trim_outro": True, "auto_update": True, "tiktok_meta": True}
+DEFAULTS = {"auto_save": False, "recognize": False, "volume": "", "subfolder": "Musik", "cookie_browser": "", "mode": "auto", "accent": "original", "design": "glass", "normalize": True, "trim_outro": True, "auto_update": True, "tiktok_meta": True, "shazam_off_v41": False}
 AUDIO_EXT = {".mp3", ".m4a"}
 ACCENTS = {"original", "signal", "phosphor", "mint", "aurora", "terra", "honey", "sky", "teal",
            "blue", "indigo", "violet", "rose", "orange", "green", "black"}
@@ -36,6 +36,12 @@ def load_settings():
     if raw and "design" not in raw:          # Update von 2.x: Glas-Design mit Original-Farben zurückholen
         raw.update(design="glass", accent="original")
     s = {**DEFAULTS, **raw}
+    if not s.get("shazam_off_v41"):  # ab 4.2: Shazam aus – erkennt Remixe/KI-Songs oft falsch
+        s.update(recognize=False, shazam_off_v41=True)
+        try:
+            SETTINGS_FILE.write_text(json.dumps(s, indent=2, ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            pass
     if s.pop("safari_cookies", False) and not s.get("cookie_browser"):
         s["cookie_browser"] = "safari"  # alte Einstellung übernehmen
     if s.get("cookie_browser") not in ("", "file", "firefox", "safari"):
@@ -298,8 +304,9 @@ def tiktok_meta(info: dict, fallback_title: str) -> dict:
         cover = info.get("thumbnail") or info.get("first_image") or mcover
     else:
         cover = mcover or info.get("thumbnail") or info.get("first_image")
+    weak = not (track and not default_name)   # kein eigener Soundname → Text auf dem Bild ist besser
     return {k: v for k, v in {"title": title, "artist": clean_caption(artist) or artist,
-                              "album": info.get("album"), "cover": cover}.items() if v}
+                              "album": info.get("album"), "cover": cover, "weak": weak}.items() if v}
 
 
 # ---------------------------------------------------------- Tags ---
@@ -387,13 +394,7 @@ def _fallback_picture(job: dict, info: dict, video: Path | None):
             if data:
                 from PIL import Image
                 import io
-                img = Image.open(io.BytesIO(data)).convert("RGB")
-                w, h = img.size
-                if abs(w - h) / max(w, h) > 0.12:
-                    s_ = min(w, h)
-                    img = img.crop(((w - s_) // 2, (h - s_) // 2, (w - s_) // 2 + s_, (h - s_) // 2 + s_))
-                img.save(dest, "JPEG", quality=92)
-                return dest
+                return save_smart_cover(Image.open(io.BytesIO(data)), dest)
     except Exception:  # noqa: BLE001
         pass
     return None
@@ -414,12 +415,18 @@ def process(path: Path, info: dict, fallback_title: str, job: dict, video: Path 
             job.update(source="tiktok", editable=True, recognized=False)
             try:  # Cover lokal ablegen – TikTok-Bildlinks laufen nach ein paar Tagen ab
                 data, _m = _cover_bytes(tt.get("cover"))
-                if data:  # quadratisch (1:1) und als JPEG, damit das iPhone es anzeigt
-                    loc = COVERS_DIR / f"{job['id']}.jpg"
-                    os.replace(save_cover_upload(job["id"], data), loc)
+                if data:  # quadratisch (1:1), klug zugeschnitten, als JPEG
+                    from PIL import Image
+                    import io
+                    loc = save_smart_cover(Image.open(io.BytesIO(data)), COVERS_DIR / f"{job['id']}.jpg")
                     tt["cover"] = job["cover_local"] = str(loc)
+                    sugg = suggest_from_lines(_last_lines.pop(str(loc), []))
+                    if tt.pop("weak", False) and sugg.get("title"):
+                        tt.update(sugg)
+                        job["ocr"] = True
             except Exception:  # noqa: BLE001
                 pass
+            tt.pop("weak", None)
             return _finish(path, tt, fallback_title, job, s)
     src_meta = from_source(info, fallback_title)
     hint = {"title": info.get("track")} if info and info.get("track") and not _ORIGINAL.search(info["track"]) else None
@@ -640,7 +647,12 @@ def start_optimize():
 
 COVERS_DIR = BASE / "covers"
 JUNK = re.compile(r"tik\s*tok|@\w|user\d{3,}|parental|advisory|explicit|content|ai[- ]?generated|capcut|"
-                  r"subscribe|подпиш|лайк|like|follow|official\s+video|lyrics?$|^\W*$", re.I)
+                  r"subscribe|подпиш|понрав|лайк|like|follow|official\s+video|lyrics?$|^\W*$|"
+                  r"трек\?|ставь|сохрани|коммент|ссылк|link in bio|max\.?$|^мах\.?$", re.I)
+# Zusätze wie „в новом звучании“ / „new version“ – gehören nicht in den Titel
+VERSION_PHRASE = re.compile(r"в\s+новом\s+звучании|нов(ая|ой)\s+верси|new\s+version|sped\s*up|slowed|"
+                            r"speed\s*up|reverb|nightcore|cover\s+version|ai\s+cover|ии\s+кавер", re.I)
+REMIX = re.compile(r"^(?:.*?\b)?(remix|ремикс|rmx|edit|mix|bootleg)\b\s*(?:[:.\-–]|by\b|от\b)?\s*(.+)$|^(.+?)\s+(remix|ремикс|rmx|edit)\b", re.I)
 
 
 def tiktok_outro_start(video: Path):
@@ -730,21 +742,36 @@ def _clean_still(frames):
 
 
 def cover_from_video(video: Path, dest: Path):
-    """Sauberes Cover aus dem Video. Hochformat → mittiges Quadrat."""
+    """Sauberes Cover aus dem Video: Text auf dem ganzen Bild lesen, dann klug quadratisch zuschneiden.
+    Die erkannten Textzeilen landen in _last_lines[dest] für den Titel-Vorschlag."""
     from PIL import Image
     frames = _frames(video)
     if not frames:
         return None
     still = _clean_still(frames) if len(frames) >= 4 else None
     img = Image.fromarray(still) if still is not None else frames[len(frames) // 2]
-    w, h = img.size
-    if abs(w - h) / max(w, h) > 0.12:
-        s_ = min(w, h)
-        img = img.crop(((w - s_) // 2, (h - s_) // 2, (w - s_) // 2 + s_, (h - s_) // 2 + s_))
-    if img.width > 1000:
-        img = img.resize((1000, 1000))
+    return save_smart_cover(img, dest)
+
+
+_last_lines = {}
+
+
+def save_smart_cover(img, dest: Path):
+    """Bild (PIL) lesen + klug quadratisch zuschneiden + als JPEG speichern."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    img.save(dest, "JPEG", quality=92)
+    full = dest.with_name(dest.stem + ".full.jpg")
+    img.convert("RGB").save(full, "JPEG", quality=95)
+    try:
+        lines = ocr_lines(full)
+    except Exception:  # noqa: BLE001
+        lines = []
+    finally:
+        full.unlink(missing_ok=True)
+    _last_lines[str(dest)] = lines
+    sq = smart_square(img.convert("RGB"), lines)
+    if sq.width > 1000:
+        sq = sq.resize((1000, 1000))
+    sq.save(dest, "JPEG", quality=92)
     return dest
 
 
@@ -809,32 +836,92 @@ def _nice(t: str) -> str:
     return t
 
 
-def suggest_from_lines(lines):
-    """Größte Zeile = Titel (+ direkt darunter stehende Unterzeile), größter Name im unteren Teil = Interpret."""
-    good = [l for l in lines if len(re.sub(r"\W", "", l["text"])) >= 2 and not JUNK.search(l["text"])
+def _remixer(text):
+    m = REMIX.match(text.strip())
+    if not m:
+        return None
+    who = (m.group(2) or m.group(3) or "").strip(" .·-–—|:")
+    who = re.sub(r"^(by|от)\s+", "", who, flags=re.I)
+    return _nice(who) if 2 <= len(who) <= 40 else None
+
+
+def important_lines(lines):
+    return [l for l in lines if len(re.sub(r"\W", "", l["text"])) >= 2 and not JUNK.search(l["text"])
             and l.get("conf", 1) >= 0.3]
+
+
+def suggest_from_lines(lines):
+    """Größte Schrift = Titel (Wörter in derselben Höhe werden zusammengefügt).
+    „Remix DJ X“ → Interpret DJ X, Titel „… (DJ X Remix)“. Sonst: größter Name darunter = Interpret."""
+    good = important_lines(lines)
     if not good:
         return {}
-    good.sort(key=lambda l: -l["h"])
-    title_l = good[0]
-    title = _nice(title_l["text"])
-    used = {id(title_l)}
+    plain = [l for l in good if not VERSION_PHRASE.search(l["text"]) and not _remixer(l["text"])]
+    remix = next((r for r in (_remixer(l["text"]) for l in sorted(good, key=lambda l: -l["h"])) if r), None)
+    if not plain:
+        return {"artist": remix} if remix else {}
+    plain.sort(key=lambda l: -l["h"])
+    big = plain[0]
+    # Titel: alle Zeilen in ähnlicher Schriftgröße, die direkt beieinander stehen (z. B. „Седая“ + „ночь“)
+    def overlap(l):  # wie viel der Zeile liegt in der Höhe des großen Titels
+        o = min(l["y"] + l["h"], big["y"] + big["h"]) - max(l["y"], big["y"])
+        return o / max(min(l["h"], big["h"]), 1e-6)
+    group = [l for l in plain if l is big or (l["h"] >= big["h"] * 0.35 and overlap(l) >= 0.5)
+             or (l["h"] >= big["h"] * 0.55 and abs((l["y"] + l["h"] / 2) - (big["y"] + big["h"] / 2)) < big["h"] * 1.6)]
+    group.sort(key=lambda l: (round((l["y"] + l["h"] / 2) / max(big["h"], 0.01)), l["x"]))
+    title = " ".join(_nice(l["text"]) for l in group)
+    title = title[:1].upper() + title[1:] if title else title
+    used = {id(l) for l in group}
     # Unterzeile direkt unter dem Titel (z. B. „моя родина“ unter „КАЗАХСТАН“)
-    below = [l for l in good if id(l) not in used and 0 <= l["y"] - (title_l["y"] + title_l["h"]) < title_l["h"] * 0.9
-             and l["h"] >= title_l["h"] * 0.35 and l["x"] < title_l["x"] + title_l["w"] and l["x"] + l["w"] > title_l["x"]]
+    bottom = max(l["y"] + l["h"] for l in group)
+    below = [l for l in plain if id(l) not in used and 0 <= l["y"] - bottom < big["h"] * 0.9
+             and l["h"] >= big["h"] * 0.35 and l["x"] < big["x"] + big["w"] and l["x"] + l["w"] > big["x"]]
     if below:
         sub = min(below, key=lambda l: l["y"])
         title = f"{title} {_nice(sub['text']).lower() if sub['text'].islower() else _nice(sub['text'])}"
         used.add(id(sub))
-    rest = [l for l in good if id(l) not in used and l["h"] >= title_l["h"] * 0.25]
-    low = [l for l in rest if l["y"] > 0.55] or rest
-    artist = _nice(max(low, key=lambda l: l["h"])["text"]) if low else ""
-    return {k: v for k, v in {"title": title[:100], "artist": artist[:80]}.items() if v}
+    artist = remix
+    if remix:
+        if not re.search(r"remix|ремикс", title, re.I):
+            title = f"{title} ({remix} Remix)"
+    else:
+        rest = [l for l in plain if id(l) not in used and l["h"] >= big["h"] * 0.25
+                and len(l["text"].split()) <= 4]
+        low = [l for l in rest if l["y"] > big["y"]] or rest
+        artist = _nice(max(low, key=lambda l: l["h"])["text"]) if low else ""
+    return {k: v for k, v in {"title": title[:100], "artist": (artist or "")[:80]}.items() if v}
+
+
+def smart_square(img, lines):
+    """Quadratischer Ausschnitt aus einem Hochformat-Bild: so, dass Titel/Interpret drin sind und
+    darüber möglichst viel vom Bild (Gesicht) – statt stumpf die Mitte."""
+    w, h = img.size
+    if abs(w - h) / max(w, h) <= 0.12:
+        return img
+    if w > h:
+        x = (w - h) // 2
+        return img.crop((x, 0, x + h, h))
+    S = w
+    key = [l for l in important_lines(lines or []) if l["h"] * h >= h * 0.015]
+    if key:
+        top_t = min(l["y"] for l in key) * h
+        bot_t = max(l["y"] + l["h"] for l in key) * h
+        if bot_t - top_t <= S * 0.95:
+            top = bot_t + 0.03 * h - S             # Text unten im Quadrat, darüber das Bild
+            top = min(top, top_t - 0.02 * h)
+        else:                                        # zu viel Text: auf die größte Zeile zentrieren
+            big = max(key, key=lambda l: l["h"])
+            top = (big["y"] + big["h"] / 2) * h - S / 2
+    else:
+        top = (h - S) * 0.4
+    top = int(max(0, min(h - S, top)))
+    return img.crop((0, top, S, top + S))
 
 
 def analyze_picture(img: Path) -> dict:
     try:
-        return suggest_from_lines(ocr_lines(img))
+        lines = _last_lines.pop(str(img), None)
+        return suggest_from_lines(lines if lines is not None else ocr_lines(img))
     except Exception:  # noqa: BLE001
         return {}
 

@@ -25,8 +25,15 @@ import updater
 
 tiktok_photo = library.tiktok_photo
 
-VERSION = "4.1"
+VERSION = "4.2"
 CHANGELOG = [
+    {"version": "4.2", "date": "31.12.2026", "items": [
+        "Shazam ist jetzt standardmäßig aus – erkannte bei Remixen und KI-Songs oft das falsche Original",
+        "Zack liest Titel und Interpret aus dem Videobild: „Remix DJ Rus“ → Interpret DJ Rus, Titel „… (DJ Rus Remix)“",
+        "Werbezeilen wie „Понравился трек? Подпишись“ werden ignoriert",
+        "Cover wird klug zugeschnitten: Gesicht und Titel bleiben drin statt stumpf die Mitte",
+        "Shazam lässt sich in den Einstellungen wieder einschalten, „Wer singt das?“ bleibt",
+    ]},
     {"version": "4.1", "date": "31.12.2026", "items": [
         "Neu: „TikTok-Angaben übernehmen“ – Titel, Interpret und Cover kommen direkt von TikTok",
         "Ideal für KI- und selbst gesungene Songs, die Shazam nicht kennt",

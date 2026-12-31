@@ -1,10 +1,11 @@
 {
-  "version": "4.1",
+  "version": "4.2",
   "date": "31.12.2026",
   "items": [
-    "Neu: „TikTok-Angaben übernehmen“ – Titel, Interpret und Cover kommen direkt von TikTok",
-    "Ideal für KI- und selbst gesungene Songs, die Shazam nicht kennt",
-    "Eigener Ton: Videobild als Cover · bekannter Song: Song-Cover von TikTok",
-    "Cover werden quadratisch und dauerhaft gespeichert"
+    "Shazam ist jetzt standardmäßig aus – erkannte bei Remixen und KI-Songs oft das falsche Original",
+    "Zack liest Titel und Interpret aus dem Videobild: „Remix DJ Rus“ → Interpret DJ Rus, Titel „… (DJ Rus Remix)“",
+    "Werbezeilen wie „Понравился трек? Подпишись“ werden ignoriert",
+    "Cover wird klug zugeschnitten: Gesicht und Titel bleiben drin statt stumpf die Mitte",
+    "Shazam lässt sich in den Einstellungen wieder einschalten, „Wer singt das?“ bleibt"
   ]
 }
