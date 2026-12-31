@@ -19,7 +19,7 @@ BASE = Path(__file__).resolve().parent
 SETTINGS_FILE = BASE / "settings.json"
 COOKIE_FILE = BASE / "cookies.txt"
 HISTORY_FILE = BASE / "history.json"
-DEFAULTS = {"auto_save": False, "recognize": False, "volume": "", "subfolder": "Musik", "cookie_browser": "", "mode": "auto", "accent": "original", "design": "glass", "normalize": True, "trim_outro": True, "auto_update": True, "tiktok_meta": True, "shazam_off_v41": False}
+DEFAULTS = {"auto_save": False, "recognize": False, "volume": "", "subfolder": "Musik", "cookie_browser": "", "mode": "auto", "accent": "original", "design": "glass", "normalize": True, "trim_outro": True, "auto_update": True, "tiktok_meta": True, "shazam_off_v41": False, "cover_style": "auto"}
 AUDIO_EXT = {".mp3", ".m4a"}
 ACCENTS = {"original", "signal", "phosphor", "mint", "aurora", "terra", "honey", "sky", "teal",
            "blue", "indigo", "violet", "rose", "orange", "green", "black"}
@@ -459,6 +459,13 @@ def process(path: Path, info: dict, fallback_title: str, job: dict, video: Path 
 
 def _finish(path: Path, meta: dict, fallback_title: str, job: dict, s: dict):
     """Tags schreiben, umbenennen und auf die Festplatte kopieren."""
+    cov = meta.get("cover")
+    if isinstance(cov, str) and cov.startswith(str(COVERS_DIR)):
+        try:
+            job["phase"] = "Gestalte Cover"
+            render_cover(Path(cov), meta.get("title") or fallback_title, meta.get("artist"))
+        except Exception:  # noqa: BLE001
+            pass
     job["phase"] = "Schreibe Tags"
     try:
         write_tags(path, meta)
@@ -759,15 +766,17 @@ _last_lines = {}
 def save_smart_cover(img, dest: Path):
     """Bild (PIL) lesen + klug quadratisch zuschneiden + als JPEG speichern."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    full = dest.with_name(dest.stem + ".full.jpg")
+    full = dest.with_name(dest.stem + ".src.jpg")      # Original (9:16) für den Cover-Macher
     img.convert("RGB").save(full, "JPEG", quality=95)
     try:
         lines = ocr_lines(full)
     except Exception:  # noqa: BLE001
         lines = []
-    finally:
-        full.unlink(missing_ok=True)
     _last_lines[str(dest)] = lines
+    try:
+        dest.with_name(dest.stem + ".lines.json").write_text(json.dumps(lines, ensure_ascii=False))
+    except Exception:  # noqa: BLE001
+        pass
     sq = smart_square(img.convert("RGB"), lines)
     if sq.width > 1000:
         sq = sq.resize((1000, 1000))
@@ -950,6 +959,12 @@ def retag(entry: dict, title: str, artist: str, new_cover: bool = False) -> dict
         extra = {"cover_local": str(final), "thumb": f"/api/cover/{entry['id']}?v={int(_time.time())}"}
     if entry.get("cover_local") and Path(entry["cover_local"]).is_file():
         meta["cover"] = entry["cover_local"]
+        if not (new_cover and extra):
+            try:
+                if render_cover(Path(entry["cover_local"]), title, artist):
+                    extra = {"thumb": f"/api/cover/{entry['id']}?v={int(_time.time())}"}
+            except Exception:  # noqa: BLE001
+                pass
     name = f"{clean(artist or 'Unbekannt')} - {clean(title)}"
     changes = {"title": title, "uploader": artist, "song": title, "artist": artist, **extra}
     root = target_dir()
@@ -1072,7 +1087,9 @@ def delete_song(entry: dict) -> int:
                     parent.rmdir()
             except OSError:
                 pass
-    for c in (COVERS_DIR / f"{Path(entry.get('id', '')).name}.jpg", COVERS_DIR / f"{Path(entry.get('id', '')).name}.new.jpg"):
+    _cid = Path(entry.get('id', '')).name
+    for c in (COVERS_DIR / f"{_cid}.jpg", COVERS_DIR / f"{_cid}.new.jpg", COVERS_DIR / f"{_cid}.src.jpg",
+              COVERS_DIR / f"{_cid}.lines.json"):
         c.unlink(missing_ok=True)
     with _hlock:
         h = [e for e in load_history() if e.get("id") != entry.get("id")]
@@ -1223,3 +1240,143 @@ def _tt_make_video(ffmpeg, images, audio: Path, out: Path):
 
 
 tiktok_photo = _NS(resolve=_tt_resolve, fetch_slideshow=_tt_fetch_slideshow, make_video=_tt_make_video)
+
+
+# ----------------------------------------------------- Cover-Macher ---
+FONT_DIR = Path(__file__).resolve().parent / "static" / "fonts"
+
+
+def _font(weight, size):
+    from PIL import ImageFont
+    for f in ([FONT_DIR / f"Montserrat_{weight}.ttf"] +
+              [Path(p) for p in ("/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")]):
+        if f.exists():
+            return ImageFont.truetype(str(f), size)
+    return ImageFont.load_default()
+
+
+def has_big_text(lines):
+    """Steht auf dem Bild schon ein richtiger Titel (große Schrift)? Dann lieber zuschneiden."""
+    return any(l["h"] >= 0.035 for l in important_lines(lines or []))
+
+
+def _accent(img):
+    """Kräftigste Farbe im Bild – für den kleinen Farbstrich unter dem Titel."""
+    import colorsys
+    small = img.convert("RGB").resize((48, 48))
+    best, score = (255, 64, 129), 0
+    for r, g, b in small.getdata():
+        h_, s_, v_ = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+        sc = s_ * v_ * (0.4 + v_)
+        if sc > score and v_ > 0.35:
+            best, score = (r, g, b), sc
+    h_, s_, v_ = colorsys.rgb_to_hsv(*(c / 255 for c in best))
+    return tuple(int(c * 255) for c in colorsys.hsv_to_rgb(h_, max(s_, 0.55), max(v_, 0.85)))
+
+
+def _wrap(draw, text, font, width, max_lines, split=True):
+    words, lines_, cur = [], [], ""
+    for w in text.split():                       # überlange Einzelwörter teilen
+        while split and draw.textlength(w, font=font) > width and len(w) > 4:
+            k = len(w)
+            while k > 3 and draw.textlength(w[:k] + "-", font=font) > width:
+                k -= 1
+            words.append(w[:k] + "-")
+            w = w[k:]
+        words.append(w)
+    for w in words:
+        t = (cur + " " + w).strip()
+        if draw.textlength(t, font=font) <= width or not cur:
+            cur = t
+        else:
+            lines_.append(cur)
+            cur = w
+    if cur:
+        lines_.append(cur)
+    if len(lines_) > max_lines:
+        lines_ = lines_[:max_lines]
+        while lines_[-1] and draw.textlength(lines_[-1] + "…", font=font) > width:
+            lines_[-1] = lines_[-1][:-1]
+        lines_[-1] = lines_[-1].rstrip() + "…"
+    return lines_
+
+
+def design_cover(img, title, artist, size=1000):
+    """Quadratisches Cover aus einem 9:16-Foto: unscharfer Hintergrund, Foto als Karte links,
+    Titel und Interpret rechts."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageOps
+    img = img.convert("RGB")
+    S = size
+    bg = ImageOps.fit(img, (S, S), Image.LANCZOS).filter(ImageFilter.GaussianBlur(S // 22))
+    shade = Image.new("L", (1, 256))
+    shade.putdata([int(55 + 105 * (i / 255)) for i in range(256)])  # oben heller, unten dunkler
+    bg = Image.composite(Image.new("RGB", (S, S), (0, 0, 0)), bg, shade.resize((S, S)))
+
+    # Foto-Karte
+    ch = int(S * 0.84)
+    cw = int(ch * img.width / img.height)
+    cw = min(cw, int(S * 0.5))
+    card = ImageOps.fit(img, (cw, ch), Image.LANCZOS, centering=(0.5, 0.4))
+    r = int(S * 0.035)
+    mask = Image.new("L", (cw, ch), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, cw - 1, ch - 1), r, fill=255)
+    x0, y0 = int(S * 0.07), (S - ch) // 2
+    shadow = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(shadow).rounded_rectangle((x0 + 6, y0 + 14, x0 + cw + 6, y0 + ch + 14), r, fill=170)
+    bg.paste((0, 0, 0), (0, 0), shadow.filter(ImageFilter.GaussianBlur(S // 40)))
+    bg.paste(card, (x0, y0), mask)
+    ImageDraw.Draw(bg).rounded_rectangle((x0, y0, x0 + cw - 1, y0 + ch - 1), r,
+                                         outline=(255, 255, 255, 90), width=max(2, S // 400))
+
+    # Text rechts
+    d = ImageDraw.Draw(bg)
+    tx = x0 + cw + int(S * 0.06)
+    tw = S - tx - int(S * 0.06)
+    title = (title or "").strip() or "Ohne Titel"
+    for fs in range(int(S * 0.085), int(S * 0.036), -2):
+        tf = _font("800ExtraBold", fs)
+        last = fs <= int(S * 0.04)
+        tl = _wrap(d, title, tf, tw, 5, split=last)
+        fits = all(d.textlength(x, font=tf) <= tw for x in tl)
+        if (fits and not tl[-1].endswith("…")) or last:
+            break
+    af = _font("600SemiBold", max(int(fs * 0.55), int(S * 0.03)))
+    al = _wrap(d, (artist or "").strip(), af, tw, 2) if artist else []
+    lh, alh, gap = int(fs * 1.12), int(af.size * 1.25), int(S * 0.035)
+    total = len(tl) * lh + (gap + int(S * 0.008) + gap + len(al) * alh if al else 0)
+    y = (S - total) // 2
+    for line in tl:
+        d.text((tx, y), line, font=tf, fill=(255, 255, 255))
+        y += lh
+    if al:
+        y += gap
+        d.rounded_rectangle((tx, y, tx + int(S * 0.09), y + int(S * 0.008)), int(S * 0.004), fill=_accent(img))
+        y += int(S * 0.008) + gap
+        for line in al:
+            d.text((tx, y), line, font=af, fill=(235, 235, 240))
+            y += alh
+    return bg
+
+
+def render_cover(dest: Path, title, artist, style=None):
+    """Cover neu bauen: „auto“ = Bild mit eigenem Titel klug zuschneiden, Foto ohne Schrift gestalten."""
+    from PIL import Image
+    src = dest.with_name(dest.stem + ".src.jpg")
+    if not src.is_file():
+        return False
+    style = style or load_settings().get("cover_style", "auto")
+    try:
+        lines = json.loads(dest.with_name(dest.stem + ".lines.json").read_text())
+    except Exception:  # noqa: BLE001
+        lines = []
+    img = Image.open(src).convert("RGB")
+    portrait = img.height > img.width * 1.15
+    if style == "design" or (style == "auto" and portrait and not has_big_text(lines)):
+        out = design_cover(img, title, artist)
+    else:
+        out = smart_square(img, lines)
+        if out.width > 1000:
+            out = out.resize((1000, 1000))
+    out.save(dest, "JPEG", quality=92)
+    return True

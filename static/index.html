@@ -238,6 +238,7 @@
   .optbox .tgt+.up{margin-top:10px}
   #updTxt{word-break:normal;line-height:1.45}
   .updl{margin:6px 0 0;padding-left:18px}
+  #sCov{flex:none;padding:8px 10px;border-radius:10px;font-size:16px}
   .updl li{margin:2px 0}
   .optline{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:700}
   .optline button{font-size:12px;font-weight:700;padding:6px 10px;border:1px solid var(--edge);border-radius:8px;color:var(--danger)}
@@ -524,6 +525,10 @@ darkMQ.addEventListener("change", () => applyLook(LOOK));
   <div class="set-row">
     <div>Shazam verwenden<small>Nur für bekannte Original-Songs. Bei Remixen, KI- und selbst gesungenen Songs aus lassen – dann liest Zack Titel, Interpret und Cover aus dem Video bzw. von TikTok.</small></div>
     <label class="sw"><input type="checkbox" id="sRec"><span></span></label>
+  </div>
+  <div class="set-row">
+    <div>Cover<small>Automatisch: Bild mit eigenem Titel wird passend zugeschnitten, Fotos ohne Schrift bekommen ein gestaltetes Cover mit Titel und Interpret.</small></div>
+    <select id="sCov"><option value="auto">Automatisch</option><option value="crop">Zuschneiden</option><option value="design">Gestalten</option></select>
   </div>
   <div class="set-row">
     <div>TikTok-Angaben übernehmen<small>Titel, Interpret und Cover so wie auf TikTok – ideal für KI- und selbst gesungene Songs. Shazam nur, wenn TikTok nichts liefert.</small></div>
@@ -1089,6 +1094,7 @@ function fillSettings(d){
   $("#sTrim").checked = d.settings.trim_outro !== false;
   $("#sUpd").checked = d.settings.auto_update !== false;
   $("#sTT").checked = d.settings.tiktok_meta !== false;
+  $("#sCov").value = d.settings.cover_style || "auto";
   loadUpd();
   setCk(d.settings.cookie_browser || "");
   showCookies(d.cookies);
@@ -1120,7 +1126,7 @@ $("#setBtn").onclick = async () => {
   try{ fillSettings(await (await fetch("/api/settings")).json()); }catch(e){}
 };
 $("#setSave").onclick = async () => {
-  const body = {tiktok_meta: $("#sTT").checked, auto_update: $("#sUpd").checked, trim_outro: $("#sTrim").checked, normalize: $("#sNorm").checked, recognize: $("#sRec").checked, auto_save: $("#sAuto").checked, cookie_browser: ckBrowser, mode: draft.mode, accent: draft.accent, design: draft.design,
+  const body = {cover_style: $("#sCov").value, tiktok_meta: $("#sTT").checked, auto_update: $("#sUpd").checked, trim_outro: $("#sTrim").checked, normalize: $("#sNorm").checked, recognize: $("#sRec").checked, auto_save: $("#sAuto").checked, cookie_browser: ckBrowser, mode: draft.mode, accent: draft.accent, design: draft.design,
                 volume: selVol, subfolder: $("#sSub").value.trim()};
   if(body.auto_save && !body.volume) return alert("Bitte zuerst eine Festplatte auswählen.");
   await fetch("/api/settings", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});

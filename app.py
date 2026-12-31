@@ -25,8 +25,15 @@ import updater
 
 tiktok_photo = library.tiktok_photo
 
-VERSION = "4.5"
+VERSION = "4.6"
 CHANGELOG = [
+    {"version": "4.6", "date": "31.12.2026", "items": [
+        "Neu: Cover-Macher – aus dem 9:16-Foto von TikTok wird automatisch ein quadratisches Cover",
+        "Bild mit eigenem Titel: wird passend zugeschnitten (Gesicht und Schrift bleiben drin)",
+        "Foto ohne Schrift: gestaltetes Cover mit unscharfem Hintergrund, Foto-Karte, Titel und Interpret",
+        "Beim Bearbeiten von Titel/Interpret wird das gestaltete Cover automatisch mit angepasst",
+        "In den Einstellungen wählbar: Automatisch, Zuschneiden oder Gestalten",
+    ]},
     {"version": "4.5", "date": "31.12.2026", "items": [
         "Automatische Updates kommen jetzt schnell: Zack schaut alle 15 Minuten nach (vorher alle 6 Stunden)",
         "Die Seite auf dem iPhone lädt sich nach einem Update von selbst neu",
