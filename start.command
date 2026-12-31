@@ -14,7 +14,7 @@ if [ -x .venv/bin/python ] && ! .venv/bin/python -c 'import sys; sys.exit(sys.ve
   rm -rf .venv
 fi
 
-PKGS=(flask "yt-dlp[default]" imageio-ffmpeg shazamio mutagen pillow pillow-heif numpy send2trash pyobjc-framework-Vision)
+PKGS=(flask "yt-dlp[default]" requests imageio-ffmpeg shazamio mutagen pillow pillow-heif numpy send2trash pyobjc-framework-Vision)
 if command -v uv >/dev/null; then
   [ -d .venv ] || uv venv -q --python 3.12 .venv
   uv pip install -q -U --python .venv/bin/python "${PKGS[@]}"

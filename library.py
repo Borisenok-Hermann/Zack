@@ -855,3 +855,143 @@ def delete_song(entry: dict) -> int:
         HISTORY_FILE.write_text(json.dumps(h, ensure_ascii=False))
     _lib_cache["t"] = 0
     return n
+
+
+# ------------------------------------------- TikTok-Foto-Slideshows ---
+# yt-dlp kennt keine /photo/-Adressen: erst als /video/ versuchen, sonst den Song
+# direkt aus den Seitendaten holen.
+import http.cookiejar as _cj
+import subprocess as _sp
+from types import SimpleNamespace as _NS
+from urllib.parse import urlparse as _urlparse
+import requests as _rq
+
+
+
+_tt_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+      "(KHTML, like Gecko) Version/18.0 Safari/605.1.15")
+_tt_SHORT_HOSTS = {"vm.tiktok.com", "vt.tiktok.com"}
+
+
+def _tt_session(cookie_file=None):
+    s = _rq.Session()
+    s.headers.update({"User-Agent": _tt_UA, "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+                      "Referer": "https://www.tiktok.com/"})
+    if cookie_file and Path(cookie_file).exists():
+        try:
+            jar = _cj.MozillaCookieJar(str(cookie_file))
+            jar.load(ignore_discard=True, ignore_expires=True)
+            s.cookies.update(jar)
+        except Exception:  # noqa: BLE001
+            pass
+    return s
+
+
+def _tt_is_tiktok(url):
+    host = (_urlparse(url).hostname or "").lower()
+    return host == "tiktok.com" or host.endswith(".tiktok.com")
+
+
+def _tt_resolve(url, cookie_file=None):
+    """Kurzlink auflösen. Gibt (url, ist_foto) zurück; Foto-Adressen werden zu /video/."""
+    if not _tt_is_tiktok(url):
+        return url, False
+    host = (_urlparse(url).hostname or "").lower()
+    final = url
+    if host in _tt_SHORT_HOSTS or _urlparse(url).path.startswith("/t/"):
+        try:
+            r = _tt_session(cookie_file).get(url, allow_redirects=True, timeout=15, stream=True)
+            final = r.url
+            r.close()
+        except Exception:  # noqa: BLE001
+            return url, False
+    m = re.search(r"tiktok\.com/@([^/?#]*)/photo/(\d+)", final)
+    if m:
+        return f"https://www.tiktok.com/@{m.group(1)}/video/{m.group(2)}", True
+    return final, False
+
+
+def _tt_item(html):
+    m = re.search(r'<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', html, re.S)
+    if not m:
+        raise RuntimeError("TikTok hat keine Daten geliefert – später nochmal versuchen.")
+    data = json.loads(m.group(1))
+    scope = data.get("__DEFAULT_SCOPE__", {})
+    detail = scope.get("webapp.video-detail") or scope.get("webapp.reflow.video.detail") or {}
+    item = (detail.get("itemInfo") or {}).get("itemStruct")
+    if not item:
+        code = detail.get("statusCode")
+        if code in (10204, 10216):
+            raise RuntimeError("Das Video ist privat oder nicht mehr verfügbar.")
+        raise RuntimeError("Die Slideshow wurde nicht gefunden.")
+    return item
+
+
+def _tt_fetch_slideshow(url, out_dir: Path, cookie_file=None):
+    """Lädt Song (und Bilder) einer Slideshow. Gibt (audio_pfad, bilder, info) zurück."""
+    s = _tt_session(cookie_file)
+    page = s.get(url.replace("/video/", "/photo/"), timeout=20)
+    page.raise_for_status()
+    item = _tt_item(page.text)
+    music = item.get("music") or {}
+    play = music.get("playUrl")
+    if not play:
+        raise RuntimeError("Diese Slideshow hat keinen Song.")
+    audio = out_dir / "slideshow_ton"
+    r = s.get(play, timeout=60)
+    r.raise_for_status()
+    audio.write_bytes(r.content)
+
+    images = []
+    for i, img in enumerate((item.get("imagePost") or {}).get("images") or []):
+        urls = ((img.get("imageURL") or {}).get("urlList")) or []
+        for u in urls:
+            try:
+                ir = s.get(u, timeout=30)
+                ir.raise_for_status()
+                p = out_dir / f"bild_{i:02d}.jpg"
+                p.write_bytes(ir.content)
+                images.append(p)
+                break
+            except Exception:  # noqa: BLE001
+                continue
+
+    author = item.get("author") or {}
+    cover = music.get("coverLarge") or music.get("coverMedium") or ""
+    info = {
+        "id": item.get("id"),
+        "title": item.get("desc") or music.get("title") or "TikTok-Slideshow",
+        "track": music.get("title") if not music.get("original") else None,
+        "artist": music.get("authorName") if not music.get("original") else None,
+        "album": music.get("album") or None,
+        "uploader": author.get("nickname") or author.get("uniqueId"),
+        "thumbnail": cover,
+        "extractor_key": "TikTok",
+    }
+    return audio, images, info
+
+
+def _tt_make_video(ffmpeg, images, audio: Path, out: Path):
+    """Bilder + Song als iPhone-taugliches MP4 (1080×1920)."""
+    dur = 0.0
+    try:
+        p = _sp.run([ffmpeg, "-i", str(audio)], capture_output=True, text=True)
+        m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", p.stderr)
+        if m:
+            dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    except Exception:  # noqa: BLE001
+        pass
+    per = max(2.0, (dur or 3.0 * len(images)) / len(images))
+    lst = out.parent / "bilder.txt"
+    lst.write_text("".join(f"file '{p.name}'\nduration {per:.2f}\n" for p in images)
+                   + f"file '{images[-1].name}'\n")
+    vf = ("scale=1080:1920:force_original_aspect_ratio=decrease,"
+          "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,format=yuv420p,fps=30")
+    _sp.run([ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-i", str(audio),
+                    "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                    "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)],
+                   check=True, capture_output=True, cwd=str(out.parent))
+    return out
+
+
+tiktok_photo = _NS(resolve=_tt_resolve, fetch_slideshow=_tt_fetch_slideshow, make_video=_tt_make_video)

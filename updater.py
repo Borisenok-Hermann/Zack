@@ -98,7 +98,8 @@ def install(current):
                 if (src / "version.json").exists() else ""
             if new_ver and not is_newer(new_ver, current):
                 raise ValueError("Keine neuere Version gefunden")
-            for f in FILES:
+            names = set(FILES) | {p.name for p in src.glob("*.py")}
+            for f in sorted(names):
                 if (src / f).exists():
                     tmpf = BASE / (f + ".neu")
                     shutil.copy2(src / f, tmpf)

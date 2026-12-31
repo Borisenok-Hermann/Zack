@@ -1,9 +1,9 @@
 {
-  "version": "3.7",
-  "date": "30.12.2026",
+  "version": "3.8",
+  "date": "31.12.2026",
   "items": [
-    "Neu: Automatische Updates – Zack holt sich neue Versionen selbst von GitHub",
-    "In den Einstellungen: „Automatisch aktualisieren“ und „Nach Updates suchen“",
-    "Einstellungen, Cookies, Verlauf und Songs bleiben beim Update erhalten"
+    "Neu: TikTok-Foto-Slideshows – Zack holt den Song daraus (MP3/M4A)",
+    "Bei „Video“ baut Zack aus den Fotos und dem Song ein MP4",
+    "„Wer singt das?“ funktioniert jetzt auch bei Slideshows"
   ]
 }

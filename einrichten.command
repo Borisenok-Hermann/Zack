@@ -24,7 +24,7 @@ fi
 # 2) Programmdateien kopieren
 mkdir -p "$DEST"
 if [ "$SRC" != "$DEST" ]; then
-  cp -R "$SRC/app.py" "$SRC/library.py" "$SRC/updater.py" "$SRC/version.json" "$SRC/start.command" "$SRC/static" "$SRC/LICENSE" "$DEST/" || {
+  cp -R "$SRC/"*.py "$SRC/version.json" "$SRC/start.command" "$SRC/static" "$SRC/LICENSE" "$DEST/" || {
     echo "❌ Kopieren fehlgeschlagen."; exit 1; }
 fi
 chmod +x "$DEST/start.command"

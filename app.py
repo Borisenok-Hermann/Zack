@@ -23,8 +23,15 @@ import yt_dlp
 import library
 import updater
 
-VERSION = "3.7"
+tiktok_photo = library.tiktok_photo
+
+VERSION = "3.8"
 CHANGELOG = [
+    {"version": "3.8", "date": "31.12.2026", "items": [
+        "Neu: TikTok-Foto-Slideshows – Zack holt den Song daraus (MP3/M4A)",
+        "Bei „Video“ baut Zack aus den Fotos und dem Song ein MP4",
+        "„Wer singt das?“ funktioniert jetzt auch bei Slideshows",
+    ]},
     {"version": "3.7", "date": "30.12.2026", "items": [
         "Neu: Automatische Updates – Zack holt sich neue Versionen selbst von GitHub",
         "In den Einstellungen: „Automatisch aktualisieren“ und „Nach Updates suchen“",
@@ -270,6 +277,8 @@ def friendly_error(msg: str) -> str:
         return "Das Video ist altersbeschränkt. Wähl in den Einstellungen bei „Login“ „Datei“ und lade eine cookies.txt hoch."
     if "private" in low:
         return "Das Video ist privat und kann nicht geladen werden."
+    if "unsupported url" in low and "/photo/" in low:
+        return "TikTok-Fotos konnten nicht geladen werden – bitte später nochmal versuchen."
     if "unsupported url" in low:
         return "Diese Seite wird nicht unterstützt."
     if "unable to download webpage" in low or "timed out" in low or "network" in low:
@@ -277,6 +286,39 @@ def friendly_error(msg: str) -> str:
     if "not available" in low or "removed" in low or "404" in low:
         return "Das Video ist nicht (mehr) verfügbar."
     return msg
+
+
+def _cookie_file():
+    st = library.load_settings()
+    return library.COOKIE_FILE if st.get("cookie_browser") == "file" else None
+
+
+def _convert_audio(src: Path, out: Path, fmt, quality):
+    """Ton aus einer TikTok-Slideshow in MP3/M4A umwandeln (mit Lautstärke-Angleich)."""
+    codec = (["-c:a", "libmp3lame"] + (["-q:a", "0"] if quality == "0" else ["-b:a", f"{quality}k"])
+             if fmt == "mp3" else ["-c:a", "aac", "-b:a", "256k"])
+    norm = LOUDNORM if library.load_settings().get("normalize", True) else []
+    subprocess.run([ffmpeg_bin(), "-hide_banner", "-y", "-i", str(src), "-vn", *norm, *codec, str(out)],
+                   check=True, capture_output=True)
+    return out
+
+
+def run_slideshow(job, url, out_dir: Path, fmt, quality):
+    """Notweg für TikTok-Fotos: Song (und Bilder) direkt von der Seite holen."""
+    job.update(phase="Lade Slideshow", progress=20)
+    audio, images, info = tiktok_photo.fetch_slideshow(url, out_dir, _cookie_file())
+    name = re.sub(r'[\\/:*?"<>|\n\r]+', " ", (info.get("track") or info.get("title") or "TikTok"))[:80].strip()
+    name = f"{name or 'TikTok'} [{info.get('id') or 'foto'}]"
+    if fmt == "mp4":
+        if not images:
+            raise RuntimeError("Die Bilder der Slideshow konnten nicht geladen werden.")
+        job.update(phase="Baue Video aus den Fotos", progress=60)
+        out = tiktok_photo.make_video(ffmpeg_bin(), images, audio, out_dir / f"{name}.mp4")
+    else:
+        job.update(phase=f"Wandle in {fmt.upper()} um", progress=60)
+        out = _convert_audio(audio, out_dir / f"{name}.{fmt}", fmt, quality)
+    audio.unlink(missing_ok=True)
+    return out, info
 
 
 def run_job(job_id, url, fmt, quality):
@@ -289,17 +331,28 @@ def run_job(job_id, url, fmt, quality):
             return ydl.extract_info(url, download=True)
 
     try:
+        url, is_photo = tiktok_photo.resolve(url, _cookie_file())
+        result = None
         try:
-            info = attempt(True)
+            try:
+                info = attempt(True)
+            except Exception:
+                if fmt == "mp4" or is_photo:
+                    raise
+                # Falls nur das Cover-Einbetten scheitert: ohne Cover nochmal
+                shutil.rmtree(out_dir, ignore_errors=True)
+                out_dir.mkdir()
+                info = attempt(False)
+            result = find_result(out_dir, fmt)
+            if is_photo and fmt == "mp4":
+                result = None  # yt-dlp liefert bei Fotos nur Ton – Video aus den Bildern bauen
         except Exception:
-            if fmt == "mp4":
+            if not is_photo:
                 raise
-            # Falls nur das Cover-Einbetten scheitert: ohne Cover nochmal
+        if is_photo and not result:
             shutil.rmtree(out_dir, ignore_errors=True)
             out_dir.mkdir()
-            info = attempt(False)
-
-        result = find_result(out_dir, fmt)
+            result, info = run_slideshow(job, url, out_dir, fmt, quality)
         if not result:
             raise RuntimeError("Keine Datei erzeugt.")
         result = library.process(result, info, info.get("title") or result.stem, job)
@@ -328,8 +381,18 @@ def run_identify(job_id, url):
         opts.pop("postprocessors", None)
         opts.pop("writethumbnail", None)
         opts["format"] = "bestaudio/best"
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+        url, is_photo = tiktok_photo.resolve(url, _cookie_file())
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+        except Exception:
+            if not is_photo:
+                raise
+            shutil.rmtree(out_dir, ignore_errors=True)
+            out_dir.mkdir()
+            _audio, _imgs, info = tiktok_photo.fetch_slideshow(url, out_dir, _cookie_file())
+            for im in _imgs:
+                im.unlink(missing_ok=True)
         files = [f for f in out_dir.iterdir() if f.is_file() and f.suffix.lower() not in THUMB_EXT]
         if not files:
             raise RuntimeError("Kein Ton gefunden.")
