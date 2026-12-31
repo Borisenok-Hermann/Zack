@@ -569,7 +569,7 @@ darkMQ.addEventListener("change", () => applyLook(LOOK));
   <div class="tgt" id="tgt"></div>
   <div class="lbl">Updates</div>
   <div class="set-row">
-    <div>Automatisch aktualisieren<small>Zack holt neue Versionen selbst von GitHub – Einstellungen und Songs bleiben</small></div>
+    <div>Automatisch aktualisieren<small>Zack holt neue Versionen selbst von GitHub (alle 15 Minuten) – Einstellungen und Songs bleiben</small></div>
     <label class="sw"><input type="checkbox" id="sUpd"><span></span></label>
   </div>
   <div class="optbox">
@@ -1181,6 +1181,15 @@ async function homeUpd(){
 }
 homeUpd();
 document.addEventListener("visibilitychange", () => { if(!document.hidden) homeUpd(); });
+// Hat sich Zack im Hintergrund selbst aktualisiert? Dann Seite neu laden (nur wenn gerade nichts läuft)
+setInterval(async () => {
+  try{
+    const i = await (await fetch("/api/info", {cache:"no-store"})).json();
+    const busy = document.querySelector(".sheet.open") || [...document.querySelectorAll("#list .s")].some(x => /Lade|Wandle|Erkenne|Lese/.test(x.textContent));
+    if(window.APPVER && i.version !== window.APPVER && !busy) location.reload();
+    else if(!document.hidden) homeUpd();
+  }catch(e){}
+}, 60000);
 $("#updBtn").onclick = async () => {
   const b = $("#updBtn");
   if(updState && updState.newer) return doUpdate();

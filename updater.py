@@ -1,7 +1,7 @@
 # © 2026 Dennis Hermann · Alle Rechte vorbehalten. Siehe LICENSE.
 """Automatisches Update von GitHub (Borisenok-Hermann/Zack).
 
-Schaut beim Start und alle 6 Stunden nach einer neuen Version, lädt sie herunter,
+Schaut beim Start und alle 15 Minuten nach einer neuen Version, lädt sie herunter,
 ersetzt nur die Programmdateien (Einstellungen, Cookies, Verlauf und Cover bleiben)
 und startet Zack neu.
 """
@@ -25,7 +25,7 @@ ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/main"
 BASE = Path(__file__).resolve().parent
 FILES = ["app.py", "library.py", "updater.py", "start.command", "einrichten.command", "LICENSE", "version.json"]
 DIRS = ["static"]
-INTERVAL = 6 * 3600
+INTERVAL = 15 * 60  # alle 15 Minuten nachsehen
 
 state = {"latest": "", "date": "", "items": [], "checked": 0, "error": "", "installing": False, "done": ""}
 _lock = threading.Lock()
@@ -131,7 +131,7 @@ def loop(current, busy, auto_enabled):
         try:
             if check(current) and auto_enabled():
                 while busy():
-                    time.sleep(120)
+                    time.sleep(30)
                 install(current)
         except Exception:  # noqa: BLE001
             pass

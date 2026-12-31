@@ -25,8 +25,12 @@ import updater
 
 tiktok_photo = library.tiktok_photo
 
-VERSION = "4.4"
+VERSION = "4.5"
 CHANGELOG = [
+    {"version": "4.5", "date": "31.12.2026", "items": [
+        "Automatische Updates kommen jetzt schnell: Zack schaut alle 15 Minuten nach (vorher alle 6 Stunden)",
+        "Die Seite auf dem iPhone lädt sich nach einem Update von selbst neu",
+    ]},
     {"version": "4.4", "date": "31.12.2026", "items": [
         "Kein Hineinzoomen mehr beim Doppeltippen oder beim Tippen in Eingabefelder auf dem iPhone",
     ]},
