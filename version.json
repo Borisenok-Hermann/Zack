@@ -1,9 +1,10 @@
 {
-  "version": "3.8",
+  "version": "3.9",
   "date": "31.12.2026",
   "items": [
-    "Neu: TikTok-Foto-Slideshows – Zack holt den Song daraus (MP3/M4A)",
-    "Bei „Video“ baut Zack aus den Fotos und dem Song ein MP4",
-    "„Wer singt das?“ funktioniert jetzt auch bei Slideshows"
+    "Bessere Song-Erkennung: Zack prüft mehrere Stellen und nimmt nur Treffer, die sich bestätigen",
+    "Erkennt jetzt auch „sped up“- und „slowed“-Versionen von TikTok",
+    "Kein „Originalton – Nutzername“, keine Hashtags und Emojis mehr in Titel und Interpret",
+    "Cover in höherer Auflösung (1000×1000)"
   ]
 }

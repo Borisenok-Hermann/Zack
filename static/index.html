@@ -601,7 +601,7 @@ function render(el, j){
       <div class="s">${done ? `${j.uploader ? esc(j.uploader)+" · " : ""}${j.format.toUpperCase()} · ${fmtSize(j.size)}`
                            : esc(j.phase) + (j.progress && !err ? ` · ${Math.round(j.progress)} %` : "")}</div>
       ${done && j.trimmed ? `<div class="ocrhint">TikTok-Abspann entfernt (${String(j.trimmed).replace(".", ",")} s)</div>` : ""}
-      ${done ? `<div class="ocrhint">${j.editable ? (j.ocr ? "Aus dem Videobild gelesen · " : "Nicht erkannt · ") : ""}<a href="#" class="edit" data-id="${esc(j.id)}">Bearbeiten</a></div>` : ""}
+      ${done ? `<div class="ocrhint">${j.editable ? (j.unsure ? "Unsicher erkannt – bitte prüfen · " : j.ocr ? "Aus dem Videobild gelesen · " : "Nicht erkannt · ") : ""}<a href="#" class="edit" data-id="${esc(j.id)}">Bearbeiten</a></div>` : ""}
       ${done && j.saved_to ? `<div class="saved">Auf Festplatte gespeichert</div>` : ""}
       ${done && j.save_error ? `<div class="warn">${esc(j.save_error)}</div>` : ""}
       ${err ? `<div class="err">${esc(j.error)}</div>` :

@@ -25,8 +25,14 @@ import updater
 
 tiktok_photo = library.tiktok_photo
 
-VERSION = "3.8"
+VERSION = "3.9"
 CHANGELOG = [
+    {"version": "3.9", "date": "31.12.2026", "items": [
+        "Bessere Song-Erkennung: Zack prüft mehrere Stellen und nimmt nur Treffer, die sich bestätigen",
+        "Erkennt jetzt auch „sped up“- und „slowed“-Versionen von TikTok",
+        "Kein „Originalton – Nutzername“, keine Hashtags und Emojis mehr in Titel und Interpret",
+        "Cover in höherer Auflösung (1000×1000)",
+    ]},
     {"version": "3.8", "date": "31.12.2026", "items": [
         "Neu: TikTok-Foto-Slideshows – Zack holt den Song daraus (MP3/M4A)",
         "Bei „Video“ baut Zack aus den Fotos und dem Song ein MP4",
@@ -396,7 +402,10 @@ def run_identify(job_id, url):
         files = [f for f in out_dir.iterdir() if f.is_file() and f.suffix.lower() not in THUMB_EXT]
         if not files:
             raise RuntimeError("Kein Ton gefunden.")
-        meta = library.recognize(files[0], job)
+        tr = info.get("track")
+        meta = library.recognize(files[0], job, {"title": tr} if tr and not library._ORIGINAL.search(tr) else None)
+        meta.pop("key", None)
+        meta.pop("unsure", None)
         src = library.from_source(info, info.get("title") or "")
         job.update(status="erkannt", phase="Erkannt" if meta else "Nicht erkannt",
                    recognized=bool(meta), progress=100,

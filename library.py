@@ -119,12 +119,19 @@ def duration(path: Path) -> float:
     return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
 
 
+def _hq(url):
+    """Apple-Cover in groß (1000×1000) statt 400×400."""
+    return re.sub(r"/\d{2,4}x\d{2,4}(bb|cc)?\.(jpg|png)$", r"/1000x1000\1.\2", url) if url else url
+
+
 def _parse(res: dict) -> dict:
     t = (res or {}).get("track") or {}
     if not t.get("title"):
         return {}
-    meta = {"title": t.get("title"), "artist": t.get("subtitle"),
-            "cover": (t.get("images") or {}).get("coverart"), "genre": (t.get("genres") or {}).get("primary")}
+    imgs = t.get("images") or {}
+    meta = {"title": t.get("title"), "artist": t.get("subtitle"), "key": str(t.get("key") or ""),
+            "cover": _hq(imgs.get("coverarthq") or imgs.get("coverart")),
+            "genre": (t.get("genres") or {}).get("primary")}
     for sec in t.get("sections") or []:
         for m in sec.get("metadata") or []:
             key = (m.get("title") or "").lower()
@@ -135,36 +142,77 @@ def _parse(res: dict) -> dict:
     return {k: v for k, v in meta.items() if v}
 
 
-def recognize(path: Path, job: dict | None = None) -> dict:
-    """Song per Shazam erkennen – probiert mehrere Stellen (Anfang, Mitte, Ende),
-    weil bei TikToks oft erst gesprochen wird. Gibt {} zurück, wenn nichts gefunden."""
+def _norm(x):
+    return re.sub(r"[^\w]+", "", (x or "").lower())
+
+
+def _same(meta, hint):
+    """Passt ein Shazam-Treffer zu dem, was TikTok/YouTube selbst über den Song sagt?"""
+    if not hint or not hint.get("title"):
+        return False
+    a, b = _norm(meta.get("title")), _norm(hint.get("title"))
+    return bool(a and b and (a in b or b in a))
+
+
+# Tempo-Varianten für „sped up“/„slowed“-Versionen (TikTok!): Tonhöhe + Tempo zurückdrehen
+_VARIANTS = [0.8, 0.87, 1.15, 1.25]
+
+
+def recognize(path: Path, job: dict | None = None, hint: dict | None = None) -> dict:
+    """Song per Shazam erkennen. Prüft mehrere Stellen und nimmt den Treffer, der am häufigsten
+    vorkommt (ein einzelner Zufallstreffer wird so aussortiert). Findet sich nichts, wird es mit
+    zurückgedrehtem Tempo nochmal versucht (für „sped up“-Versionen). {} wenn nichts gefunden."""
     try:
         from shazamio import Shazam
     except ImportError:
         return {}
     dur = duration(path)
-    starts = [0.0] if dur <= 20 else sorted({0.0, *(round(dur * f, 1) for f in (0.25, 0.5, 0.75))})
+    starts = [0.0] if dur <= 20 else sorted({round(dur * f, 1) for f in (0.1, 0.35, 0.6, 0.85)})
+    mid = round(dur * 0.4, 1) if dur > 20 else 0.0
     with tempfile.TemporaryDirectory() as tmp:
-        clips = []
-        for i, st in enumerate(starts):
-            clip = Path(tmp) / f"clip{i}.wav"
+        def cut(name, st, rate=None):
+            clip = Path(tmp) / name
+            af = ["-af", f"aresample=44100,asetrate={int(44100 * rate)},aresample=16000"] if rate else []
             r = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-ss", str(st), "-t", "15",
-                                "-i", str(path), "-vn", "-ac", "1", "-ar", "16000", str(clip)])
-            if r.returncode == 0 and clip.exists():
-                clips.append(clip)
+                                "-i", str(path), "-vn", "-ac", "1", *af, "-ar", "16000", str(clip)])
+            return clip if r.returncode == 0 and clip.exists() else None
 
         async def run():
             shz = Shazam()
+
+            async def ask(clip):
+                try:
+                    return _parse(await asyncio.wait_for(shz.recognize(str(clip)), timeout=25))
+                except Exception:  # noqa: BLE001
+                    return {}
             try:
-                for n, clip in enumerate(clips, 1):
+                hits = []
+                for n, st in enumerate(starts, 1):
                     if job is not None:
-                        job["phase"] = f"Erkenne Song ({n}/{len(clips)})"
-                    try:
-                        meta = _parse(await asyncio.wait_for(shz.recognize(str(clip)), timeout=25))
-                    except Exception:  # noqa: BLE001
-                        meta = {}
-                    if meta:
-                        return meta
+                        job["phase"] = f"Erkenne Song ({n}/{len(starts)})"
+                    clip = cut(f"c{n}.wav", st)
+                    m = await ask(clip) if clip else {}
+                    if m:
+                        hits.append(m)
+                        if _same(m, hint):
+                            return m  # passt zu den Angaben von TikTok – sicher
+                        if sum(h.get("key") == m.get("key") for h in hits) >= 2:
+                            return m  # zweimal derselbe Song – sicher
+                if hits:
+                    best = max(hits, key=lambda h: sum(x.get("key") == h.get("key") for x in hits))
+                    agree = sum(x.get("key") == best.get("key") for x in hits)
+                    # nur einer von vielen Ausschnitten traf etwas Unterschiedliches → unsicher
+                    if agree >= 2 or len(hits) == 1 or len(starts) == 1:
+                        return best
+                for i, rate in enumerate(_VARIANTS):
+                    if job is not None:
+                        job["phase"] = "Erkenne Song (Tempo angepasst)"
+                    clip = cut(f"v{i}.wav", mid, rate)
+                    m = await ask(clip) if clip else {}
+                    if m:
+                        return m
+                if hits:  # widersprüchlich: ersten Treffer nehmen, aber als unsicher markieren
+                    return {**hits[0], "unsure": True}
                 return {}
             finally:
                 try:
@@ -173,20 +221,46 @@ def recognize(path: Path, job: dict | None = None) -> dict:
                     pass
 
         try:
-            return asyncio.run(run()) if clips else {}
+            return asyncio.run(run())
         except Exception:  # noqa: BLE001
             return {}
 
 
+_ORIGINAL = re.compile(r"original\s*sound|originalton|оригинальный\s*звук|оригінальний\s*звук|son\s*original|"
+                       r"sonido\s*original|som\s*original|suono\s*originale|orijinal\s*ses|dźwięk\s*oryginalny|"
+                       r"originele\s*geluid|^sound\s*-|^звук\s*-|^contains music from", re.I)
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200d]+")
+
+
+def clean_caption(text):
+    """Hashtags, @Erwähnungen, Emojis und Links aus einer Video-Beschreibung entfernen."""
+    t = re.sub(r"https?://\S+|[#@][\w.\-]+", " ", text or "")
+    t = _EMOJI.sub(" ", t)
+    t = re.sub(r"\s+", " ", t).strip(" -|·•:,.!")
+    return t[:80].strip()
+
+
 def from_source(info: dict, fallback_title: str) -> dict:
-    """Metadaten aus der Quelle (TikTok/YouTube) als Notlösung."""
+    """Metadaten aus der Quelle (TikTok/YouTube) als Notlösung – ohne „Originalton“-Müll."""
     info = info or {}
+    site = (info.get("extractor_key") or info.get("extractor") or "").lower()
+    track, artist = info.get("track"), info.get("artist") or info.get("creator")
+    if track and _ORIGINAL.search(track):
+        track = artist = None  # „Originalton – nutzername“ ist kein Song
+    title = track or info.get("title") or fallback_title
+    uploader = info.get("uploader") or info.get("channel")
+    if "tiktok" in site:
+        title = track or clean_caption(info.get("title") or info.get("description")) or fallback_title
+        uploader = None  # TikTok-Nutzername ist fast nie der Interpret
+    elif uploader:
+        uploader = re.sub(r"\s*-\s*Topic$|VEVO$", "", uploader).strip()
+    cover = info.get("thumbnail")
     return {k: v for k, v in {
-        "title": info.get("track") or info.get("title") or fallback_title,
-        "artist": info.get("artist") or info.get("creator") or info.get("uploader") or info.get("channel"),
+        "title": clean_caption(title) or title,
+        "artist": artist or uploader,
         "album": info.get("album"),
         "year": str(info.get("release_year") or "") or None,
-        "cover": info.get("thumbnail"),
+        "cover": None if "tiktok" in site and not track else cover,
     }.items() if v}
 
 
@@ -294,12 +368,17 @@ def process(path: Path, info: dict, fallback_title: str, job: dict, video: Path 
         return path
 
     meta = {}
+    src_meta = from_source(info, fallback_title)
+    hint = {"title": info.get("track")} if info and info.get("track") and not _ORIGINAL.search(info["track"]) else None
     if s.get("recognize"):
         job["phase"] = "Erkenne Song"
-        meta = recognize(path, job)
+        meta = recognize(path, job, hint)
         job["recognized"] = bool(meta)
-    src_meta = from_source(info, fallback_title)
     if meta:
+        meta.pop("key", None)
+        if meta.pop("unsure", False):
+            job["editable"] = True
+            job["unsure"] = True
         meta = {**src_meta, **meta}
     else:
         # Nicht erkannt: Cover aus dem Video/Vorschaubild nehmen und den Text darauf lesen
